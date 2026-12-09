@@ -1,47 +1,67 @@
 // Blop — pilote de l'« IA complète » (modèle de langage dans js/llm-worker.js) et recherche Wikipédia en direct.
 // Chaque modèle : la version carte graphique (WebGPU) et, sans elle, une version qui tourne sur le processeur (WASM).
+// Du plus gros au plus petit. Sur téléphone, on part du léger ; après un plantage, on descend d'un cran.
 const CPU = { id: 'onnx-community/Qwen3-0.6B-ONNX', dtype: 'q4', nom: 'Qwen3 0,6 milliard', size: 0.92 };
 export const MODELS = {
   standard: { nom: 'LFM3 1,7 milliard', gpu: { id: 'onnx-community/LFM3-1.7B-ONNX', dtype: 'q4f16', size: 1.09 }, cpu: CPU },
-  leger: { nom: 'Gemma 3 1 milliard', gpu: { id: 'onnx-community/gemma-3-1b-it-ONNX', dtype: 'q4f16', size: 0.76 }, cpu: CPU },
+  leger: { nom: 'LFM2 700 millions', gpu: { id: 'onnx-community/LFM2-700M-ONNX', dtype: 'q4f16', size: 0.5 }, cpu: CPU },
+  mini: { nom: 'LFM2 350 millions', gpu: { id: 'onnx-community/LFM2-350M-ONNX', dtype: 'q4f16', size: 0.26 }, cpu: null },
 };
-const WANT = 'blop.llm.v1';
-export const L = { state: 'off', loaded: 0, total: 0, device: '', key: '', error: '', gpu: null };
+const ORDER = ['standard', 'leger', 'mini'];
+const WANT = 'blop.llm.v1', TRY = 'blop.llm.try', CAP = 'blop.llm.cap';
+const ls = { get: (k) => { try { return localStorage.getItem(k); } catch (e) { return null; } }, set: (k, v) => { try { v == null ? localStorage.removeItem(k) : localStorage.setItem(k, v); } catch (e) { /* rien */ } } };
+// Au démarrage : si le chargement précédent n'est jamais arrivé au bout, l'app a été fermée (mémoire du téléphone).
+// On n'essaie plus tout seul, et on descend d'un cran pour la prochaine fois. Renvoie { from, to } ou null.
+export function crashCheck() {
+  const t = ls.get(TRY); if (!t) return null;
+  ls.set(TRY, null); ls.set(WANT, null);
+  const i = ORDER.indexOf(t), to = i >= 0 && i + 1 < ORDER.length ? ORDER[i + 1] : null;
+  ls.set(CAP, to || 'aucun'); L.crash = { from: t, to }; return L.crash;
+}
+const capIndex = () => { const c = ls.get(CAP); return c === 'aucun' ? ORDER.length : Math.max(0, ORDER.indexOf(c)); };
+export const L = { state: 'off', phase: '', loaded: 0, total: 0, device: '', key: '', error: '', gpu: null, crash: null };
 const subs = new Set(); export const onChange = (f) => (subs.add(f), () => subs.delete(f));
 const emit = () => subs.forEach((f) => f(L));
 let worker = null, rid = 0; const pending = new Map();
 
 export const wanted = () => { try { return localStorage.getItem(WANT) === '1'; } catch (e) { return false; } };
-const want = (v) => { try { v ? localStorage.setItem(WANT, '1') : localStorage.removeItem(WANT); } catch (e) { /* rien */ } };
+const want = (v) => ls.set(WANT, v ? '1' : null);
 export async function hasGpu() { if (L.gpu !== null) return L.gpu; try { L.gpu = !!(navigator.gpu && (await navigator.gpu.requestAdapter())); } catch (e) { L.gpu = false; } return L.gpu; }
-const small = () => /Android|iPhone|iPad|Mobile/i.test(navigator.userAgent) || (navigator.deviceMemory && navigator.deviceMemory < 8);
-// Modèle choisi par l'admin ; « auto » : le standard sur un ordinateur avec WebGPU, le léger sinon.
+export const small = () => /Android|iPhone|iPad|Mobile/i.test(navigator.userAgent) || (navigator.deviceMemory && navigator.deviceMemory < 8);
+// Modèle choisi par l'admin ; « auto » : le standard sur ordinateur avec WebGPU, le léger sur téléphone.
+// Jamais plus gros que le cran autorisé après un plantage. null : trop lourd pour cet appareil.
 export async function pick(ia) {
-  const gpu = await hasGpu(), dev = gpu ? 'webgpu' : 'wasm';
+  const gpu = await hasGpu(), dev = gpu ? 'webgpu' : 'wasm', phone = small();
   if (ia.modele === 'perso' && ia.perso) { const id = ia.perso.trim(); return { key: 'perso', nom: id.split('/').pop(), size: 0, dev, tries: [['webgpu', id, 'q4f16'], ['wasm', id, 'q4']] }; }
-  const key = MODELS[ia.modele] ? ia.modele : gpu && !small() ? 'standard' : 'leger', M = MODELS[key], use = gpu ? M.gpu : M.cpu;
-  return { key, nom: gpu ? M.nom : M.cpu.nom, size: use.size, dev, tries: [...(gpu ? [['webgpu', M.gpu.id, M.gpu.dtype]] : []), ['wasm', M.cpu.id, M.cpu.dtype]] };
+  let i = Math.max(ORDER.indexOf(MODELS[ia.modele] ? ia.modele : phone ? 'leger' : 'standard'), phone ? ORDER.indexOf('leger') : 0, capIndex());
+  if (i >= ORDER.length) return null;
+  const key = ORDER[i], M = MODELS[key];
+  if (!gpu) return phone ? null : { key, nom: CPU.nom, size: CPU.size, dev, tries: [['wasm', CPU.id, CPU.dtype]] }; // sans WebGPU : processeur, ordinateur seulement
+  return { key, nom: M.nom, size: M.gpu.size, dev, tries: [['webgpu', M.gpu.id, M.gpu.dtype], ...(M.cpu && !phone ? [['wasm', M.cpu.id, M.cpu.dtype]] : [])] };
 }
 export const sizeText = (m) => (m.size ? `${String(m.size).replace('.', ',')} Go` : 'taille inconnue');
 
 export async function start(ia) {
   if (L.state === 'loading' || L.state === 'ready') return;
-  const m = await pick(ia); want(true);
-  Object.assign(L, { state: 'loading', loaded: 0, total: 0, error: '', key: m.key, nom: m.nom, dev: m.dev }); emit();
+  const m = await pick(ia); if (!m) { L.state = 'error'; L.error = 'trop lourd'; emit(); return; }
+  want(true); ls.set(TRY, m.key); L.crash = null;
+  try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist(); } catch (e) { /* rien */ }
+  Object.assign(L, { state: 'loading', phase: 'download', loaded: 0, total: 0, error: '', key: m.key, nom: m.nom, dev: m.dev }); emit();
   if (!worker) {
     worker = new Worker(new URL('./llm-worker.js', import.meta.url), { type: 'module' });
     worker.onmessage = ({ data: d }) => {
       if (d.type === 'progress') { L.loaded = d.loaded; L.total = d.total; emit(); }
-      else if (d.type === 'ready') { L.state = 'ready'; L.device = d.device; if (d.device === 'wasm' && L.dev === 'webgpu' && L.key !== 'perso') L.nom = CPU.nom; emit(); }
-      else if (d.type === 'error') { L.state = 'error'; L.error = d.error; emit(); }
+      else if (d.type === 'phase') { L.phase = d.phase; emit(); }
+      else if (d.type === 'ready') { ls.set(TRY, null); L.state = 'ready'; L.device = d.device; if (d.device === 'wasm' && L.dev === 'webgpu' && L.key !== 'perso') L.nom = CPU.nom; emit(); }
+      else if (d.type === 'error') { ls.set(TRY, null); want(false); L.state = 'error'; L.error = d.error; emit(); }
       else if (d.type === 'tok') { const p = pending.get(d.rid); if (p && p.onTok) p.onTok(d.t); }
       else if (d.type === 'done') { const p = pending.get(d.rid); pending.delete(d.rid); if (p) p.ok(d); }
     };
-    worker.onerror = (e) => { L.state = 'error'; L.error = (e && e.message) || 'module introuvable'; emit(); };
+    worker.onerror = (e) => { ls.set(TRY, null); want(false); L.state = 'error'; L.error = (e && e.message) || 'module introuvable'; emit(); };
   }
   worker.postMessage({ type: 'load', tries: m.tries });
 }
-export function forget() { want(false); if (worker) worker.terminate(); worker = null; for (const p of pending.values()) p.ok({ text: '', error: 'arrêt' }); pending.clear(); Object.assign(L, { state: 'off', loaded: 0, total: 0 }); emit(); }
+export function forget() { want(false); ls.set(TRY, null); if (worker) worker.terminate(); worker = null; for (const p of pending.values()) p.ok({ text: '', error: 'arrêt' }); pending.clear(); Object.assign(L, { state: 'off', loaded: 0, total: 0 }); emit(); }
 export const ready = () => L.state === 'ready';
 export function generate(messages, { max = 400, temperature = 0.4 } = {}, onTok) {
   return new Promise((ok) => { const id = ++rid; pending.set(id, { ok, onTok }); worker.postMessage({ type: 'gen', rid: id, messages, max, temperature }); });

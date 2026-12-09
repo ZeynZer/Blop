@@ -195,25 +195,30 @@ function brainCard() {
   const d = make('div', 'brain-card'); d.id = 'brain-card';
   const paint = async () => {
     const L = LLM.L;
-    if (L.state === 'loading') { d.innerHTML = `<b>Blop télécharge son cerveau complet…</b><div class="bar"><i style="width:${L.total ? (L.loaded / L.total) * 100 : 3}%"></i></div><span>${L.total ? `${(L.loaded / 1e9).toFixed(2).replace('.', ',')} / ${(L.total / 1e9).toFixed(2).replace('.', ',')} Go` : 'Préparation…'} · une seule fois, ensuite il reste sur l'appareil</span>`; return; }
-    const m = await LLM.pick(S.conf.ia);
-    d.innerHTML = `<b>${L.state === 'error' ? 'Le cerveau complet n\'a pas pu démarrer' : 'Rends Blop beaucoup plus intelligent'}</b><span>${L.state === 'error' ? 'Cet appareil ou ce navigateur ne le permet peut-être pas. Blop répond en mode rapide.' : `Un vrai modèle de langage qui tourne sur ton appareil, en privé. Téléchargement unique : ${LLM.sizeText(m)}${m.dev === 'wasm' ? ' (plus lent sans WebGPU)' : ''}. Wi-Fi conseillé.`}</span>`;
-    const b = make('button', 'btn pri', L.state === 'error' ? 'Réessayer' : 'Activer'); b.addEventListener('click', () => { LLM.forget(); LLM.start(S.conf.ia); }); d.append(b);
+    if (L.state === 'loading') {
+      if (L.phase === 'init') { d.innerHTML = `<b>Blop démarre son cerveau complet…</b><div class="bar"><i class="run"></i></div><span>Quelques secondes. Garde l'app ouverte.</span>`; return; }
+      d.innerHTML = `<b>Blop télécharge son cerveau complet…</b><div class="bar"><i style="width:${L.total ? (L.loaded / L.total) * 100 : 3}%"></i></div><span>${L.total ? `${(L.loaded / 1e9).toFixed(2).replace('.', ',')} / ${(L.total / 1e9).toFixed(2).replace('.', ',')} Go` : 'Préparation…'} · une seule fois, ensuite il reste sur l'appareil</span>`; return;
+    }
+    const m = await LLM.pick(S.conf.ia), go = (t) => { const b = make('button', 'btn pri', t); b.addEventListener('click', () => { LLM.forget(); LLM.start(S.conf.ia); }); d.append(b); };
+    if (!m) { d.innerHTML = `<b>Cerveau complet indisponible ici</b><span>${L.crash ? 'Même le plus petit modèle était trop lourd pour la mémoire de cet appareil.' : 'Il faut un navigateur récent avec WebGPU (Safari sur iOS 26, Chrome…).'} Blop répond avec son cerveau rapide.</span>`; return; }
+    if (L.crash) { d.innerHTML = `<b>L'app s'est fermée pendant le chargement</b><span>Le modèle était trop lourd pour la mémoire de cet appareil. Essaie la version plus petite : ${esc(m.nom)}, ${LLM.sizeText(m)}.</span>`; go('Essayer'); return; }
+    if (L.state === 'error') { d.innerHTML = `<b>Le cerveau complet n'a pas pu démarrer</b><span>${L.error === 'place' ? 'Pas assez de place libre sur l\'appareil.' : 'Cet appareil ou ce navigateur ne le permet peut-être pas.'} Blop répond en mode rapide.</span>`; go('Réessayer'); return; }
+    d.innerHTML = `<b>Rends Blop beaucoup plus intelligent</b><span>Un vrai modèle de langage qui tourne sur ton appareil, en privé. Téléchargement unique : ${LLM.sizeText(m)}${m.dev === 'wasm' ? ' (plus lent sans WebGPU)' : ''}. Wi-Fi conseillé.</span>`; go('Activer');
   };
   paint(); d.paint = paint; return d;
 }
 async function brainSheet() {
-  const L = LLM.L, m = await LLM.pick(S.conf.ia), i = S.brain.info;
+  const L = LLM.L, m = (await LLM.pick(S.conf.ia)) || { nom: 'aucun', size: 0 }, i = S.brain.info;
   const bg = make('div', 'sheet-bg'), sh = make('div', 'sheet'); bg.append(sh); document.body.append(bg);
   const close = () => bg.remove(); bg.addEventListener('click', (e) => { if (e.target === bg) close(); });
   const fast = `Cerveau rapide : ${S.lessons.length} leçon${S.lessons.length > 1 ? 's' : ''}${S.brain.wiki.length ? `, ${S.brain.wiki.length} sujet${S.brain.wiki.length > 1 ? "s" : ""} étudié${S.brain.wiki.length > 1 ? "s" : ""} seul` : ''}${i.version ? `, réseau v${i.version}` : ''}. Toujours actif pour les règles, les calculs exacts et les leçons sûres.`;
-  const full = S.conf.ia.on === false ? 'L\'IA complète est désactivée par l\'administrateur.' : L.state === 'ready' ? `IA complète : ${esc(L.nom)}, sur ${L.device === 'webgpu' ? 'la carte graphique (WebGPU)' : 'le processeur'}. Elle répond à tout le reste, avec la personnalité, les émotions, les leçons et Wikipédia.` : L.state === 'loading' ? `IA complète : téléchargement ${pct()}.` : `IA complète : ${esc(m.nom)}, ${LLM.sizeText(m)} à télécharger une fois.`;
+  const full = S.conf.ia.on === false ? 'L\'IA complète est désactivée par l\'administrateur.' : L.state === 'ready' ? `IA complète : ${esc(L.nom)}, sur ${L.device === 'webgpu' ? 'la carte graphique (WebGPU)' : 'le processeur'}. Elle répond à tout le reste, avec la personnalité, les émotions, les leçons et Wikipédia.` : L.state === 'loading' ? `IA complète : téléchargement ${pct()}.` : m.nom === 'aucun' ? 'IA complète : indisponible sur cet appareil (WebGPU absent ou mémoire trop juste).' : `IA complète : ${esc(m.nom)}, ${LLM.sizeText(m)} à télécharger une fois.`;
   sh.append(make('h2', '', `Cerveau de ${esc(S.conf.perso.nom)}`), make('p', '', full), make('p', '', esc(fast)));
   const r = make('div', 'row-btns'), no = make('button', 'btn', 'Fermer'); r.append(no); no.addEventListener('click', close);
   if (S.conf.ia.on !== false && L.state !== 'loading') {
     const go = make('button', 'btn' + (L.state === 'ready' ? '' : ' pri'), L.state === 'ready' ? 'Retirer de l\'appareil' : 'Activer');
     go.addEventListener('click', async () => { close(); if (L.state === 'ready') { LLM.forget(); try { await caches.delete('transformers-cache'); } catch (e) { /* rien */ } toast('Cerveau complet retiré'); } else LLM.start(S.conf.ia); });
-    r.prepend(go);
+    if (m.nom !== 'aucun' || L.state === 'ready') r.prepend(go);
   }
   sh.append(r);
 }
@@ -255,7 +260,8 @@ async function boot() {
   S.chats = loadChats(); rebuild(); newChat();
   const [d, m, w] = await Promise.all([API.loadBrainData(), API.loadModel(), API.loadSavoir()]);
   if (d) { S.conf = fillConf(d.conf); S.lessons = d.lessons || []; } S.model = m; S.savoir = w; rebuild();
-  if (S.conf.ia.on !== false && (LLM.wanted() || (S.conf.ia.auto && (await LLM.hasGpu()) && !/Mobile|Android|iPhone|iPad/i.test(navigator.userAgent)))) LLM.start(S.conf.ia);
+  const crash = LLM.crashCheck(); if (crash) paintThread();
+  if (!crash && S.conf.ia.on !== false && (LLM.wanted() || (S.conf.ia.auto && (await LLM.hasGpu()) && !/Mobile|Android|iPhone|iPad/i.test(navigator.userAgent)))) LLM.start(S.conf.ia);
   if (!current().msgs.length) paintThread(); refreshMisses();
   if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
 }

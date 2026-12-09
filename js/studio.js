@@ -214,11 +214,11 @@ export function open(B) {
     const W = (B.savoir && B.savoir.pages) || [], ev = B.savoir && B.savoir.eval;
     el.append(foot('Un vrai modèle de langage ouvert, téléchargé une fois sur l\'appareil de chaque visiteur qui l\'active, et qui tourne chez lui en privé (gratuit, sans clé). Il garde la personnalité, l\'humeur et les émotions de Blop, s\'appuie sur tes leçons et cherche sur Wikipédia. Les règles, les calculs exacts et les leçons sûres restent prioritaires.'),
       group(sw('IA complète', () => A.on !== false, u('on')),
-        sel('Modèle', [['auto', 'Automatique'], ['standard', 'Standard · LFM3 1,7 md (1,1 Go)'], ['leger', 'Léger · Gemma 3 1 md (0,8 Go)'], ['perso', 'Autre (Hugging Face)']], () => A.modele || 'auto', (x) => { A.modele = x; save(); show('ia'); }),
+        sel('Modèle', [['auto', 'Automatique'], ['standard', 'Standard · LFM3 1,7 md (1,1 Go)'], ['leger', 'Léger · LFM2 700 M (0,5 Go)'], ['mini', 'Mini · LFM2 350 M (0,26 Go)'], ['perso', 'Autre (Hugging Face)']], () => A.modele || 'auto', (x) => { A.modele = x; save(); show('ia'); }),
         A.modele === 'perso' ? txt('Identifiant', () => A.perso, u('perso'), 'onnx-community/…', 120) : null,
         sw('Chercher sur Wikipédia', () => A.wiki !== false, u('wiki')),
         sw('Télécharger d\'office sur ordinateur', () => !!A.auto, u('auto'))),
-      foot('Automatique : le standard sur un ordinateur avec carte graphique (WebGPU), le léger sur téléphone. Sans WebGPU, les deux passent à Qwen3 0,6 md (0,9 Go, sur le processeur, plus lent et moins fort). Sans « d\'office », chacun l\'active d\'un geste (carte sur l\'accueil ou nom de Blop en haut).'),
+      foot('Automatique : le standard sur un ordinateur avec carte graphique (WebGPU), le léger sur téléphone (jamais plus gros que le léger sur téléphone). Si l\'app se ferme pendant le chargement (mémoire pleine), Blop passe tout seul au modèle plus petit. Ordinateur sans WebGPU : Qwen3 0,6 md (0,9 Go, sur le processeur, plus lent). Sans « d\'office », chacun l\'active d\'un geste (carte sur l\'accueil ou nom de Blop en haut).'),
       cap('Style des réponses'), group(rng('Imagination', 0, 1, 0.05, () => A.temperature, u('temperature')), sel('Longueur max.', [[200, 'Courte'], [400, 'Normale'], [800, 'Longue'], [1500, 'Très longue']], () => A.longueur, u('longueur', Number))),
       foot('Imagination : 0 = toujours la réponse la plus sûre, 1 = plus varié mais plus d\'erreurs.'),
       cap('Consignes'), group(area(() => A.consignes, u('consignes', (x) => x.slice(0, 2000)), 'Ex. : Tu adores l\'astronomie. Tu finis souvent par une question. Tu ne parles jamais de politique.', 'Ajoutées à sa personnalité à chaque réponse (2 000 caractères max.).', 4)),
