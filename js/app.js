@@ -1,7 +1,8 @@
 // Blop — application de discussion (style épuré). Tout le « cerveau » tourne dans le navigateur (js/core.js) :
 // leçons et réglages lus sur Supabase, réseau de neurones entraîné sur GitHub (model/model.json).
-import { createBrain, reply, welcome, fillConf, emotionOf, rngOf, knowledgeFor, systemPrompt, wantsFacts, topicOf, settle, SMALLTALK } from './core.js';
+import { createBrain, reply, welcome, fillConf, emotionOf, rngOf, knowledgeFor, systemPrompt, wantsFacts, topicOf, settle, SMALLTALK, mergeMine, diffMine } from './core.js';
 import * as LLM from './llm.js';
+import { md, renderMath } from './md.js';
 import { drawBlop, BlopView } from './face.js';
 import * as API from './api.js';
 import { SUPABASE_URL, SUPABASE_KEY } from './config.js';
@@ -17,15 +18,21 @@ const ICON = {
   studio: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 3v2.5M12 18.5V21M3 12h2.5M18.5 12H21M5.6 5.6l1.8 1.8M16.6 16.6l1.8 1.8M5.6 18.4l1.8-1.8M16.6 7.4l1.8-1.8"/></svg>',
   stop: '<svg viewBox="0 0 24 24"><rect x="7" y="7" width="10" height="10" rx="2" fill="currentColor" stroke="none"/></svg>',
   up: '<svg viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></svg>',
+  brush: '<svg viewBox="0 0 24 24"><path d="M14.5 4.5l5 5L10 19H5v-5z"/><path d="M12.5 6.5l5 5"/></svg>',
   key: '<svg viewBox="0 0 24 24"><circle cx="8" cy="15" r="4"/><path d="M11 12l8-8M16 7l2 2M14 9l2 2"/></svg>',
 };
 const SUGG = [['Qui es-tu ?', 'et que sais-tu faire'], ['Résous 2x + 3 = 7', 'avec les étapes'], ['Raconte une blague', 'pour sourire'], ['Combien font 15 % de 80 ?', 'calcul rapide']];
 
 /* ---------- état ---------- */
-const S = { conf: fillConf({}), lessons: [], model: null, savoir: null, brain: null, chats: [], cur: null, busy: false, gen: false, misses: 0 };
+const S = { base: fillConf({}), conf: fillConf({}), lessons: [], model: null, savoir: null, brain: null, chats: [], cur: null, busy: false, gen: false, misses: 0 };
 const CHATS = 'blop.chats.v1';
 const loadChats = () => { try { const c = JSON.parse(localStorage.getItem(CHATS)); return Array.isArray(c) ? c : []; } catch (e) { return []; } };
 const saveChats = () => { try { localStorage.setItem(CHATS, JSON.stringify(S.chats.filter((c) => c.msgs.length).slice(0, 60))); } catch (e) { /* plein */ } };
+// Mon Blop : réglages du visiteur, sur son appareil seulement. L'admin, lui, voit et règle le Blop d'origine.
+const MINE = 'blop.mine.v1';
+const loadMine = () => { try { const m = JSON.parse(localStorage.getItem(MINE)); return m && typeof m === 'object' ? m : null; } catch (e) { return null; } };
+function applyConf() { const m = API.isAdmin() ? null : loadMine(); S.conf = m ? mergeMine(S.base, m) : S.base; }
+function setBase(c) { S.base = fillConf(c); applyConf(); }
 const current = () => S.chats.find((c) => c.id === S.cur);
 function rebuild() { S.brain = createBrain({ conf: S.conf, lessons: S.lessons, model: S.model, savoir: S.savoir }); paintState(); paintBrand(); }
 
@@ -41,24 +48,6 @@ function paintState() {
   if (on && L.state === 'loading') el.className = 'busy'; if (on && L.state === 'ready') el.className = 'ok';
 }
 const pct = () => (LLM.L.total ? Math.min(99, Math.floor((LLM.L.loaded / LLM.L.total) * 100)) + ' %' : '…');
-const mdInline = (t) => t.replace(/`([^`\n]+)`/g, '<code>$1</code>').replace(/\*\*([^*\n]+)\*\*/g, '<b>$1</b>').replace(/(^|[\s(])\*([^*\n]+)\*(?=[\s).,!?]|$)/g, '$1<i>$2</i>');
-// Petit Markdown sûr (le texte est échappé avant) : code, gras, listes, titres.
-function md(t) {
-  const parts = esc(t).split(/```[a-zA-Z0-9]*\n?/); let h = '';
-  parts.forEach((p, i) => {
-    if (i % 2) { h += `<pre><code>${p.replace(/\n$/, '')}</code></pre>`; return; }
-    let list = '';
-    for (const line of p.split('\n')) {
-      const ul = /^\s*[-*•]\s+(.*)/.exec(line), ol = /^\s*\d+[.)]\s+(.*)/.exec(line), hd = /^#{1,4}\s+(.*)/.exec(line);
-      const tag = ul ? 'ul' : ol ? 'ol' : '';
-      if (list && tag !== list) { h += `</${list}>`; list = ''; }
-      if (tag) { if (!list) { h += `<${tag}>`; list = tag; } h += `<li>${mdInline((ul || ol)[1])}</li>`; }
-      else if (hd) h += `<b class="h">${mdInline(hd[1])}</b>\n`; else h += mdInline(line) + '\n';
-    }
-    if (list) h += `</${list}>`;
-  });
-  return h.replace(/\n+$/, '').replace(/\n(<\/?(?:ul|ol|pre))/g, '$1').replace(/(<\/(?:ul|ol|pre)>)\n/g, '$1');
-}
 
 /* ---------- barre latérale ---------- */
 function paintChats() {
@@ -78,7 +67,10 @@ function paintChats() {
   if (API.isAdmin()) {
     const st = make('button', 'side-btn', `${ICON.studio}<span>Studio</span>${S.misses ? `<span class="badge">${S.misses}</span>` : '<small>admin</small>'}`);
     st.addEventListener('click', openStudio); acc.append(st);
-  } else { const lg = make('button', 'side-btn', `${ICON.key}<span>Administration</span>`); lg.addEventListener('click', loginSheet); acc.append(lg); }
+  } else {
+    const me = make('button', 'side-btn', `${ICON.brush}<span>Personnaliser ${esc(S.conf.perso.nom)}</span>`); me.addEventListener('click', openMine);
+    const lg = make('button', 'side-btn', `${ICON.key}<span>Administration</span>`); lg.addEventListener('click', loginSheet); acc.append(me, lg);
+  }
 }
 const openSide = () => $('#app').classList.add('open'), closeSide = () => $('#app').classList.remove('open');
 
@@ -104,7 +96,7 @@ function paintThread() {
 function msgEl(m, last) {
   if (m.who === 'me') { const d = make('div', 'msg me'); d.append(make('div', 'txt', esc(m.text))); return d; }
   const d = make('div', 'msg it'), cv = make('canvas', 'av'), body = make('div', 'body'); paintAvatar(cv, m.emo, 30);
-  const txt = make('div', 'txt', md(m.text)); body.append(txt);
+  const txt = make('div', 'txt', m.who === 'me' ? esc(m.text) : md(m.text)); body.append(txt); if (m.who !== 'me') renderMath(txt);
   if (m.steps && m.steps.length) body.append(make('ol', 'steps', m.steps.map((s) => `<li>${esc(s)}</li>`).join('')));
   if (last && m.buttons && m.buttons.length) { const q = make('div', 'qr'); for (const b of m.buttons) { const x = make('button', '', esc(b)); x.addEventListener('click', () => send(b)); q.append(x); } body.append(q); }
   body.append(acts(m, body)); d.append(cv, body); return d;
@@ -172,7 +164,7 @@ async function think(c, text, hist, tp, col, r) {
   messages.push({ role: 'user', content: text });
   let raw = '', el = null, tx = null, frame = 0;
   const paint = () => { frame = 0; if (!el) { tp.remove(); el = msgEl({ who: 'it', text: '', emo: c.ctx.mood && c.ctx.mood.id, src: 'ia' }, false); el.classList.add('anim'); col.append(el); tx = el.querySelector('.txt'); }
-    tx.innerHTML = md(LLM.clean(raw, S.conf.perso.nom)); tx.append(make('span', 'caret')); const th = $('#thread'); if (th.scrollHeight - th.scrollTop - th.clientHeight < 160) th.scrollTop = 1e9; };
+    tx.innerHTML = md(LLM.clean(raw, S.conf.perso.nom)); renderMath(tx); tx.append(make('span', 'caret')); const th = $('#thread'); if (th.scrollHeight - th.scrollTop - th.clientHeight < 160) th.scrollTop = 1e9; };
   S.gen = true; sendBtn();
   const opts = { max: +ia.longueur || 400, temperature: +ia.temperature || 0 }, onTok = (t) => { raw += t; if (!frame) frame = requestAnimationFrame(paint); };
   let out = { error: 'aucun' }, where = '';
@@ -244,11 +236,11 @@ async function loginSheet() {
   const close = () => bg.remove(); no.addEventListener('click', close); bg.addEventListener('click', (e) => { if (e.target === bg) close(); });
   const go = async () => {
     if (!claimed && k.value !== k2.value) return toast('Les deux clés sont différentes');
-    ok.disabled = true; try { await API.login(k.value); close(); toast('Connecté'); paintChats(); paintThread(); refreshMisses(); } catch (e) { ok.disabled = false; toast(e.message); }
+    ok.disabled = true; try { await API.login(k.value); applyConf(); rebuild(); close(); toast('Connecté'); paintChats(); paintThread(); refreshMisses(); } catch (e) { ok.disabled = false; toast(e.message); }
   };
   ok.addEventListener('click', go); for (const x of [k, k2]) x.addEventListener('keydown', (e) => { if (e.key === 'Enter') go(); });
 }
-async function refreshMisses() { if (!API.isAdmin()) return; try { const l = await API.admin('blop_misses_list'); S.misses = l.length; } catch (e) { if (/refusée/.test(e.message)) { API.logout(); toast('Clé admin refusée : reconnecte-toi'); } } paintChats(); }
+async function refreshMisses() { if (!API.isAdmin()) return; try { const l = await API.admin('blop_misses_list'); S.misses = l.length; } catch (e) { if (/refusée/.test(e.message)) { API.logout(); applyConf(); rebuild(); toast('Clé admin refusée : reconnecte-toi'); } } paintChats(); }
 
 /* ---------- studio ---------- */
 let studio = null;
@@ -258,20 +250,31 @@ async function openStudio() {
   studio = mod.open({
     get conf() { return S.conf; }, get lessons() { return S.lessons; }, set lessons(v) { S.lessons = v; }, get model() { return S.model; }, get savoir() { return S.savoir; }, get brain() { return S.brain; },
     rebuild: () => { rebuild(); paintThread(); }, toast, setMisses: (n) => { S.misses = n; paintChats(); },
-    logout: () => { API.logout(); paintChats(); paintThread(); toast('Déconnecté'); },
+    logout: () => { API.logout(); applyConf(); rebuild(); paintChats(); paintThread(); toast('Déconnecté'); },
+  });
+}
+// Le Studio en version « Mon Blop » : apparence, émotions, caractère et consignes, gardés sur cet appareil.
+async function openMine() {
+  closeSide();
+  const mod = await import('./studio.js'), work = JSON.parse(JSON.stringify(S.conf));
+  studio = mod.open({
+    local: true, get conf() { return work; }, get lessons() { return S.lessons; }, get model() { return S.model; }, get savoir() { return S.savoir; }, get brain() { return S.brain; },
+    saveLocal: () => { const d = diffMine(S.base, work); try { if (Object.keys(d).length) localStorage.setItem(MINE, JSON.stringify(d)); else localStorage.removeItem(MINE); } catch (e) { toast('Stockage plein'); } applyConf(); },
+    reset: () => { localStorage.removeItem(MINE); applyConf(); const fresh = JSON.parse(JSON.stringify(S.conf)); for (const k of Object.keys(work)) delete work[k]; Object.assign(work, fresh); },
+    rebuild: () => { rebuild(); paintThread(); paintChats(); }, toast, setMisses: () => {}, logout: () => {},
   });
 }
 
 /* ---------- démarrage ---------- */
 async function boot() {
-  try { const d = JSON.parse(localStorage.getItem('blop.data.v1')); if (d) { S.conf = fillConf(d.conf); S.lessons = d.lessons || []; } } catch (e) { /* rien en cache */ }
+  try { const d = JSON.parse(localStorage.getItem('blop.data.v1')); if (d) { setBase(d.conf); S.lessons = d.lessons || []; } else applyConf(); } catch (e) { /* rien en cache */ }
   S.chats = loadChats(); rebuild(); newChat();
   const [d, m, w] = await Promise.all([API.loadBrainData(), API.loadModel(), API.loadSavoir()]);
-  if (d) { S.conf = fillConf(d.conf); S.lessons = d.lessons || []; } S.model = m; S.savoir = w; rebuild();
+  if (d) { setBase(d.conf); S.lessons = d.lessons || []; } S.model = m; S.savoir = w; rebuild();
   const crash = LLM.crashCheck(); if (crash) paintThread();
   if (!crash && S.conf.ia.on !== false && (LLM.wanted() || (S.conf.ia.auto && (await LLM.hasGpu()) && !/Mobile|Android|iPhone|iPad/i.test(navigator.userAgent)))) LLM.start(S.conf.ia);
   if (!current().msgs.length) paintThread(); refreshMisses();
   if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
 }
-window.__blop = { S, send, newChat, openStudio, LLM };
+window.__blop = { S, send, newChat, openStudio, openMine, LLM };
 boot();

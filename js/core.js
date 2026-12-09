@@ -31,6 +31,23 @@ export function fillConf(c) {
   return { ...d, ...c, ia: { ...d.ia, ...(c.ia || {}) }, perso: { ...d.perso, ...(c.perso || {}) }, look: { ...d.look, ...(c.look || {}) }, maths: { ...d.maths, ...(c.maths || {}) }, emotions: emos, autos: Array.isArray(c.autos) ? c.autos : [], synonymes: Array.isArray(c.synonymes) ? c.synonymes : d.synonymes };
 }
 
+/* ---------- « Mon Blop » : chaque visiteur personnalise son Blop sur son appareil ---------- */
+// On ne garde que ce qu'il a changé : les autres réglages de l'admin continuent de s'appliquer.
+const MINE_IA = ['temperature', 'longueur', 'miennes'];
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+export function mergeMine(base, mine) {
+  const b = fillConf(base), m = mine && typeof mine === 'object' ? mine : {}, ia = {};
+  for (const k of MINE_IA) if (m.ia && m.ia[k] !== undefined) ia[k] = m.ia[k];
+  return fillConf({ ...b, perso: { ...b.perso, ...(m.perso || {}) }, look: { ...b.look, ...(m.look || {}) }, ia: { ...b.ia, ...ia }, emotions: Array.isArray(m.emotions) && m.emotions.length ? m.emotions : b.emotions });
+}
+export function diffMine(base, conf) {
+  const b = fillConf(base), out = {};
+  for (const sec of ['perso', 'look']) { const d = {}; for (const k of Object.keys(conf[sec] || {})) if (!same(conf[sec][k], b[sec][k])) d[k] = conf[sec][k]; if (Object.keys(d).length) out[sec] = d; }
+  const ia = {}; for (const k of MINE_IA) if (conf.ia && conf.ia[k] !== undefined && !same(conf.ia[k], b.ia[k])) ia[k] = conf.ia[k]; if (Object.keys(ia).length) out.ia = ia;
+  if (!same(conf.emotions, b.emotions)) out.emotions = conf.emotions;
+  return out;
+}
+
 /* ============================== bavardage de base (remplaçable par des leçons) ============================== */
 export const BASE = [
   { id: 'salut', q: ['salut', 'bonjour', 'coucou', 'hello', 'bonsoir', 'salut blop', 'hey'], a: ['Salut {nom} !', 'Coucou ! Ça me fait plaisir de te voir.', 'Hello ! Quoi de neuf ?'], emo: 'joie' },
@@ -351,11 +368,13 @@ export function systemPrompt(brain, ctx = {}, know = [], extra = []) {
     `Tu parles français, tu tutoies, ton ton est chaleureux, vif et clair. Tu réponds directement à la question, sans te présenter ni répéter ton nom, sans formule d'introduction.`,
     `Sois juste et précis. Si tu ne sais pas ou si tu n'es pas sûr, dis-le simplement au lieu d'inventer.`,
     `Réponses courtes (2 à 5 phrases) sauf si on te demande plus de détails, une liste, un texte ou du code.${(+P.emojis || 0) === 0 ? ' N\'utilise pas d\'émojis.' : (+P.emojis >= 2 ? ' Tu peux mettre quelques émojis.' : ' Un émoji de temps en temps, pas plus.')}`,
+    `Mise en forme : Markdown simple (gras, listes, tableaux). Formules mathématiques en LaTeX : $…$ dans le texte, $$…$$ seules sur leur ligne.`,
     `Nous sommes le ${now.toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}, il est ${now.getHours()} h ${pad(now.getMinutes())}.`,
   ];
   if (ctx.user) lines.push(`La personne s'appelle ${ctx.user}.`);
   if (e.id !== 'neutre') lines.push(`Ton humeur du moment : ${(e.nom || e.id).toLowerCase()}. Laisse-la transparaître un peu.`);
   if (ia.consignes) lines.push(String(ia.consignes).slice(0, 2000));
+  if (ia.miennes) lines.push('Consignes de la personne qui te parle (elle a personnalisé son Blop) :\n' + String(ia.miennes).slice(0, 1500));
   const k = know.filter((x) => x.qa);
   if (k.length) lines.push('Ce que ton créateur t\'a appris (c\'est la vérité, utilise-le en priorité, reformule naturellement) :\n' + k.map((x) => `- « ${x.title} » → ${x.text}`).join('\n'));
   const f = [...know.filter((x) => !x.qa), ...extra];

@@ -51,4 +51,13 @@ ok(B.fillConf({}).ia.on === true && B.fillConf({ ia: { modele: 'leger' } }).ia.w
 const c4 = { mood: { id: 'neutre', level: 0 } }; B.settle(b3, c4, 'merci', 'Avec plaisir !'); ok(c4.mood.id === 'joie', 'humeur après le modèle');
 const { clean } = await import('../js/llm.js');
 ok(clean('<think>hmm</think>Salut ! Je suis Blop, une IA gélatineuse. Voici la réponse.', 'Blop') === 'Voici la réponse.', 'nettoyage du texte produit');
+// Mon Blop : seules les différences sont gardées, le reste suit l'admin
+const base = B.fillConf({ perso: { nom: 'Blop', bio: 'Admin' }, look: { c1: '#111111' }, ia: { consignes: 'Admin dit', temperature: 0.4 } });
+const work = JSON.parse(JSON.stringify(base)); work.perso.nom = 'Gloop'; work.look.c2 = '#222222'; work.ia.miennes = 'Appelle-moi Capitaine'; work.ia.consignes = 'piraté';
+const d = B.diffMine(base, work);
+ok(d.perso.nom === 'Gloop' && !('bio' in d.perso) && d.look.c2 === '#222222' && !('c1' in d.look) && d.ia.miennes && !('consignes' in d.ia) && !d.emotions, 'différences du visiteur');
+const base2 = B.fillConf({ ...base, perso: { ...base.perso, bio: 'Nouvelle bio' } }), mine = B.mergeMine(base2, d);
+ok(mine.perso.nom === 'Gloop' && mine.perso.bio === 'Nouvelle bio' && mine.ia.consignes === 'Admin dit' && mine.look.c1 === '#111111', 'fusion avec le Blop de l\'admin');
+ok(B.systemPrompt(B.createBrain({ conf: mine, lessons: [] }), {}).includes('Capitaine') && B.systemPrompt(B.createBrain({ conf: mine, lessons: [] }), {}).includes('Tu es Gloop'), 'consignes du visiteur');
+ok(B.mergeMine(base, { ia: { on: false, serveur: false } }).ia.serveur === true, 'le visiteur ne touche pas aux réglages serveur');
 console.log(`Blop : ${n} vérifications OK`);

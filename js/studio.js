@@ -21,10 +21,13 @@ const SECTIONS = [
   ['perso', 'Personnalité', '#8e8e93', I('<circle cx="12" cy="8.5" r="3.5"/><path d="M5 20c1.2-3.6 4-5 7-5s5.8 1.4 7 5"/>')],
   ['train', 'Entraînement', '#5856d6', I('<path d="M9 4a3 3 0 0 0-3 3 3 3 0 0 0-2 5 3 3 0 0 0 2 5 3 3 0 0 0 6 1V5a3 3 0 0 0-3-1zM15 4a3 3 0 0 1 3 3 3 3 0 0 1 2 5 3 3 0 0 1-2 5 3 3 0 0 1-6 1"/>')],
 ];
+// Pour les visiteurs (« Mon Blop ») : seulement ce qui change leur Blop à eux.
+const MINE = [['look', 'Apparence', '#ff2d55'], ['emo', 'Émotions', '#ff3b30'], ['perso', 'Personnalité', '#8e8e93'], ['style', 'Façon de répondre', '#007aff']];
 const BACK = I('<path d="M15 5l-7 7 7 7"/>');
 
 export function open(B) {
-  const conf = B.conf; let view = innerWidth > 820 ? 'inbox' : null, saveT = 0, misses = [];
+  const conf = B.conf, LOCAL = !!B.local, LIST = LOCAL ? MINE.map(([k, n, c]) => [k, n, c, SECTIONS.find((x) => x[0] === k)?.[3] || SECTIONS[1][3]]) : SECTIONS;
+  let view = innerWidth > 820 ? (LOCAL ? 'look' : 'inbox') : null, saveT = 0, misses = [];
   const root = make('div', 'studio'), nav = make('div', 'st-nav'), pane = make('div', 'st-pane'); root.append(nav, pane); document.body.append(root);
   const close = () => { root.remove(); document.removeEventListener('keydown', onKey); B.rebuild(); };
   const onKey = (e) => { if (e.key === 'Escape') close(); }; document.addEventListener('keydown', onKey);
@@ -44,25 +47,28 @@ export function open(B) {
   const emoPairs = (none) => [['', none], ...conf.emotions.map((e) => [e.id, `${e.emoji ? e.emoji + ' ' : ''}${e.nom}`])];
   let armed = null; const twice = (k) => { if (armed === k) { armed = null; return true; } armed = k; B.toast('Touche encore pour confirmer'); setTimeout(() => { if (armed === k) armed = null; }, 3000); return false; };
   let savedEl = null;
-  function save() { if (savedEl) savedEl.textContent = '…'; clearTimeout(saveT); saveT = setTimeout(async () => { try { await API.admin('blop_set_conf', { p_conf: conf }); if (savedEl) savedEl.textContent = 'Enregistré'; } catch (e) { if (savedEl) savedEl.textContent = ''; B.toast(e.message); } }, 700); B.rebuild(); }
+  function save() { if (LOCAL) { B.saveLocal(); if (savedEl) savedEl.textContent = 'Enregistré sur cet appareil'; B.rebuild(); return; } if (savedEl) savedEl.textContent = '…'; clearTimeout(saveT); saveT = setTimeout(async () => { try { await API.admin('blop_set_conf', { p_conf: conf }); if (savedEl) savedEl.textContent = 'Enregistré'; } catch (e) { if (savedEl) savedEl.textContent = ''; B.toast(e.message); } }, 700); B.rebuild(); }
   const teach = async (args) => { const id = await API.admin('blop_teach', { p_id: null, p_tags: '', p_emotion: '', ...args }); return +id; };
 
   /* ---------- navigation ---------- */
   function paintNav() {
-    nav.textContent = ''; const h = make('h1', '', 'Studio'), x = make('button', 'btn', 'Fermer'); x.addEventListener('click', close); h.append(x); nav.append(h);
+    nav.textContent = ''; const h = make('h1', '', LOCAL ? 'Mon ' + esc(conf.perso.nom) : 'Studio'), x = make('button', 'btn', 'Fermer'); x.addEventListener('click', close); h.append(x); nav.append(h);
     const g = group();
-    for (const [k, n, c, ic] of SECTIONS) {
+    if (LOCAL) nav.append(foot('Ton Blop à toi : ces réglages restent sur cet appareil et ne changent rien pour les autres.'));
+    for (const [k, n, c, ic] of LIST) {
       const r = make('div', 'row ic link' + (k === view && innerWidth > 820 ? ' on' : ''));
       const badge = k === 'inbox' && misses.length ? `<span class="badge" style="margin-left:0">${misses.length}</span>` : k === 'lessons' ? `<span class="val">${B.lessons.length}</span>` : '';
       r.innerHTML = `<span class="tile" style="background:${c}">${ic}</span><span class="lbl">${esc(n)}</span>${badge}`; r.addEventListener('click', () => show(k)); g.append(r);
     }
-    nav.append(g, make('div', '', '&nbsp;'), group(act('Se déconnecter', () => { if (!twice('out')) return; close(); B.logout(); }, true)));
+    nav.append(g, make('div', '', '&nbsp;'), LOCAL
+      ? group(act('Revenir au Blop d\'origine', () => { if (!twice('reset')) return; B.reset(); B.rebuild(); B.toast('Blop d\'origine rétabli'); paintNav(); if (view) show(view); }, true))
+      : group(act('Se déconnecter', () => { if (!twice('out')) return; close(); B.logout(); }, true)));
   }
   function show(k) {
     view = k; paintNav(); root.classList.add('detail'); pane.textContent = ''; pane.scrollTop = 0;
-    const inner = make('div', 'st-inner'), head = make('div', 'st-head'), back = make('button', 'st-back', BACK + 'Studio'); back.addEventListener('click', () => root.classList.remove('detail'));
-    savedEl = make('span', 'saved'); head.append(back); const s = SECTIONS.find((x) => x[0] === k); const h2 = make('h2', '', esc(s[1])); head.append(h2, savedEl); inner.append(head); pane.append(inner);
-    ({ inbox, ia, lessons, look, emo, auto, math, perso, train })[k](inner);
+    const inner = make('div', 'st-inner'), head = make('div', 'st-head'), back = make('button', 'st-back', BACK + (LOCAL ? 'Mon Blop' : 'Studio')); back.addEventListener('click', () => root.classList.remove('detail'));
+    savedEl = make('span', 'saved'); head.append(back); const s = LIST.find((x) => x[0] === k); const h2 = make('h2', '', esc(s[1])); head.append(h2, savedEl); inner.append(head); pane.append(inner);
+    ({ inbox, ia, lessons, look, emo, auto, math, perso, train, style })[k](inner);
   }
 
   /* ---------- à apprendre ---------- */
@@ -201,11 +207,21 @@ export function open(B) {
     const P = conf.perso, u = (k, f) => (x) => { P[k] = f ? f(x) : x; save(); };
     el.append(cap('Identité'), group(txt('Nom', () => P.nom, u('nom'), 'Blop', 24), area(() => P.bio, u('bio'), 'Présentation', 'Présentation (utilisée par {bio})', 2), area(() => P.salut, u('salut'), 'Message d\'accueil', 'Phrase sous « Que puis-je faire pour toi ? »', 2)),
       cap('Suggestions de l\'accueil'), group(area(() => (P.suggestions || []).join('\n'), u('suggestions', (x) => x.split('\n').map((w) => w.trim()).filter(Boolean).slice(0, 4)), 'Une par ligne (4 max). Vide = suggestions par défaut.', '', 3)),
-      cap('Caractère'), group(sel('Émojis', [[0, 'Jamais'], [1, 'Parfois'], [2, 'Souvent']], () => P.emojis, u('emojis', Number)), rng('Créativité', 0, 0.6, 0.05, () => P.creativite, u('creativite')), rng('Exigence', 0, 1, 0.05, () => P.precision, u('precision')), sw('Bavardage de base', () => P.base !== false, u('base'))),
+      cap('Caractère'), group(sel('Émojis', [[0, 'Jamais'], [1, 'Parfois'], [2, 'Souvent']], () => P.emojis, u('emojis', Number)), rng('Créativité', 0, 0.6, 0.05, () => P.creativite, u('creativite')), LOCAL ? null : rng('Exigence', 0, 1, 0.05, () => P.precision, u('precision')), LOCAL ? null : sw('Bavardage de base', () => P.base !== false, u('base'))));
+    if (LOCAL) { el.append(foot('Créativité : quand il ne sait pas, il invente parfois une phrase avec ce qu\'il a lu.'), cap('Quand il ne sait pas'), group(area(() => (P.inconnu || []).join('\n'), u('inconnu', (x) => x.split('\n').map((w) => w.trim()).filter(Boolean).slice(0, 20)), 'Une phrase par ligne', '', 3))); return; }
+    el.append(
       foot(`Créativité : quand il ne sait pas, il invente parfois une phrase avec ce qu'il a lu. Exigence : plus haut, il ne répond que s'il est sûr. Bavardage de base : ${BASE.length} sujets intégrés (salut, ça va, l'heure, blagues…) ; une leçon avec la même question passe devant.`),
       cap('Quand il ne sait pas'), group(area(() => (P.inconnu || []).join('\n'), u('inconnu', (x) => x.split('\n').map((w) => w.trim()).filter(Boolean).slice(0, 20)), 'Une phrase par ligne', '', 3)),
       cap('Synonymes'), group(area(() => conf.synonymes.map((g) => g.join(', ')).join('\n'), (x) => { conf.synonymes = x.split('\n').map((l) => l.split(',').map((w) => w.trim()).filter(Boolean)).filter((g) => g.length > 1).slice(0, 200); save(); }, 'salut, bonjour, coucou', '', 4)),
       foot('Un groupe par ligne, le premier mot est la référence. Ils l\'aident à comprendre les tournures différentes et servent à inventer ses phrases d\'entraînement.'));
+  }
+
+  /* ---------- façon de répondre (Mon Blop) ---------- */
+  function style(el) {
+    const A = conf.ia, u = (k, f) => (x) => { A[k] = f ? f(x) : x; save(); };
+    el.append(cap('Style des réponses'), group(rng('Imagination', 0, 1, 0.05, () => A.temperature, u('temperature')), sel('Longueur max.', [[200, 'Courte'], [400, 'Normale'], [800, 'Longue'], [1500, 'Très longue']], () => A.longueur, u('longueur', Number))),
+      foot('Imagination : 0 = toujours la réponse la plus sûre, 1 = plus varié mais plus d\'erreurs.'),
+      cap('Mes consignes'), group(area(() => A.miennes, u('miennes', (x) => x.slice(0, 1500)), 'Ex. : Appelle-moi Capitaine. Explique simplement. Réponds toujours avec une touche d\'humour.', 'Ajoutées à sa personnalité à chaque réponse (1 500 caractères max.). Elles passent par le service d\'IA en ligne : rien de secret.', 4)));
   }
 
   /* ---------- IA complète ---------- */
@@ -262,7 +278,7 @@ export function open(B) {
     x.fillStyle = '#ff9500'; x.fillText('● nouvelles leçons', 40, h - 4); x.fillStyle = '#0a84ff'; x.fillText('— entraînement continu', 150, h - 4);
   }
 
-  paintNav(); if (view) show(view); loadMisses().then(paintNav);
+  paintNav(); if (view) show(view); if (!LOCAL) loadMisses().then(paintNav);
   window.__studio = { show, close };
   return { close };
 }
