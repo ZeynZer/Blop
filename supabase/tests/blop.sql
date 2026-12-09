@@ -1,0 +1,30 @@
+-- Tests SQL de Blop. Sur une base neuve où schema.sql est chargé : psql -f supabase/tests/blop.sql
+do $$ declare z text := 'cle-admin-zzzzzzzzzz'; a text := 'pas-la-bonne-cle-aaaa'; r json; i bigint;
+begin
+  assert not (blop_status()->>'claimed')::boolean, 'personne au départ';
+  begin perform blop_claim('court'); assert false; exception when others then assert sqlerrm = 'weak_key', sqlerrm; end;
+  begin perform blop_set_conf(z, '{}'); assert false; exception when others then assert sqlerrm = 'forbidden', sqlerrm; end;
+  r := blop_claim(z); assert (r->>'created')::boolean, 'clé créée';
+  begin perform blop_claim(a); assert false; exception when others then assert sqlerrm = 'forbidden', sqlerrm; end;
+  r := blop_claim(z); assert (r->>'ok')::boolean and r->>'created' is null, 'reconnexion';
+  assert (select hash from blop_admin) <> z, 'clé jamais stockée en clair';
+  begin perform blop_teach(a, null, 'qa', 'q', 'r'); assert false; exception when others then assert sqlerrm = 'forbidden', sqlerrm; end;
+  begin perform blop_set_conf(z, '[1]'); assert false; exception when others then assert sqlerrm = 'invalid_value', sqlerrm; end;
+  begin perform blop_teach(z, null, 'hack', 'q', 'r'); assert false; exception when others then assert sqlerrm = 'invalid_kind', sqlerrm; end;
+  begin perform blop_teach(z, null, 'qa', '', 'r'); assert false; exception when others then assert sqlerrm = 'invalid_text', sqlerrm; end;
+  perform blop_set_conf(z, '{"perso":{"nom":"Blop"}}');
+  i := blop_teach(z, null, 'qa', E'salut\nbonjour', E'Coucou !\n---\nHello\u0007', '', 'joie');
+  perform blop_teach(z, null, 'texte', 'espace', 'Un trou noir est une région de l''espace.');
+  r := blop_get();
+  assert r->'conf'->'perso'->>'nom' = 'Blop' and json_array_length(r->'lessons') = 2, 'lecture : ' || r::text;
+  assert r->'lessons'->0->>'a' = E'Coucou !\n---\nHello', 'nettoyage : ' || (r->'lessons'->0)::text;
+  perform blop_teach(z, i, 'qa', 'salut', 'Yo'); assert (select l.a from blop_lessons l where l.id = i) = 'Yo', 'modification';
+  begin perform blop_teach(z, 999999, 'qa', 'x', 'y'); assert false; exception when others then assert sqlerrm = 'not_found', sqlerrm; end;
+  perform blop_forget(z, i); assert json_array_length(blop_get()->'lessons') = 1, 'oubli';
+  perform blop_miss('Quelle est la capitale du Pérou ?'); perform blop_miss('quelle est la capitale du pérou'); perform blop_miss(' ');
+  begin perform blop_misses_list(a); assert false; exception when others then assert sqlerrm = 'forbidden', sqlerrm; end;
+  r := blop_misses_list(z); assert json_array_length(r) = 1 and (r->0->>'n')::int = 2, 'questions inconnues : ' || r::text;
+  perform blop_miss_done(z, r->0->>'k'); assert json_array_length(blop_misses_list(z)) = 0, 'question traitée';
+  assert not has_table_privilege('anon', 'public.blop_lessons', 'insert') and not has_table_privilege('anon', 'public.blop_admin', 'select'), 'tables fermées';
+  raise notice 'blop OK';
+end $$;

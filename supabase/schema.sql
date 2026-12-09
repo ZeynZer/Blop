@@ -1,0 +1,117 @@
+-- Blop — base de données (Supabase). Fichier unique, rejouable à l'identique (create if not exists / or replace).
+-- Hébergé dans le projet Supabase « Critical » (tables préfixées blop_), totalement indépendant du jeu.
+-- Admin : une clé secrète choisie la première fois (blop_claim) ; seule son empreinte sha256 est stockée.
+-- Tables fermées (RLS sans politique) : tout passe par les fonctions ci-dessous.
+
+create or replace function public.blop_hash(p text) returns text
+language sql immutable as $$ select encode(sha256(convert_to(p, 'UTF8')), 'hex') $$;
+
+create table if not exists public.blop_admin (id integer primary key default 1 check (id = 1), hash text not null, at timestamptz not null default now());
+alter table public.blop_admin enable row level security;
+
+create table if not exists public.blop_conf (id integer primary key default 1 check (id = 1), conf jsonb not null default '{}'::jsonb, updated_at timestamptz not null default now());
+alter table public.blop_conf enable row level security;
+insert into public.blop_conf (id) values (1) on conflict (id) do nothing;
+
+create table if not exists public.blop_lessons (
+  id bigserial primary key, kind text not null check (kind in ('qa', 'fait', 'texte', 'correction')),
+  q text not null default '', a text not null, tags text not null default '', emotion text not null default '', at timestamptz not null default now()
+);
+alter table public.blop_lessons enable row level security;
+
+-- Questions auxquelles Blop n'a pas su répondre (anonymes) : la boîte « À lui apprendre » de l'admin.
+create table if not exists public.blop_misses (k text primary key, q text not null, n integer not null default 1, at timestamptz not null default now());
+alter table public.blop_misses enable row level security;
+
+create or replace function public.blop_admin_check(p_key text) returns void
+language plpgsql stable security definer set search_path = public as $$
+begin
+  if p_key is null or not exists (select 1 from blop_admin a where a.hash = blop_hash(p_key)) then raise exception 'forbidden'; end if;
+end $$;
+revoke all on function public.blop_admin_check(text) from public, anon, authenticated;
+
+-- Première fois seulement : la clé choisie devient la clé admin (ensuite : refusé).
+create or replace function public.blop_claim(p_key text) returns json
+language plpgsql security definer set search_path = public as $$
+begin
+  if p_key is null or length(p_key) < 12 or length(p_key) > 128 then raise exception 'weak_key'; end if;
+  if exists (select 1 from blop_admin) then
+    if exists (select 1 from blop_admin a where a.hash = blop_hash(p_key)) then return json_build_object('ok', true); end if;
+    raise exception 'forbidden';
+  end if;
+  insert into blop_admin (id, hash) values (1, blop_hash(p_key));
+  return json_build_object('ok', true, 'created', true);
+end $$;
+
+create or replace function public.blop_status() returns json
+language sql stable security definer set search_path = public as $$ select json_build_object('claimed', exists (select 1 from blop_admin)) $$;
+
+create or replace function public.blop_get() returns json
+language sql stable security definer set search_path = public as $$
+  select json_build_object('conf', c.conf, 'at', c.updated_at,
+    'lessons', coalesce((select json_agg(json_build_object('id', l.id, 'kind', l.kind, 'q', l.q, 'a', l.a, 'tags', l.tags, 'emotion', l.emotion, 'at', l.at) order by l.id) from blop_lessons l), '[]'::json))
+  from blop_conf c where c.id = 1;
+$$;
+
+create or replace function public.blop_set_conf(p_key text, p_conf jsonb) returns json
+language plpgsql security definer set search_path = public as $$
+begin
+  perform blop_admin_check(p_key);
+  if p_conf is null or jsonb_typeof(p_conf) <> 'object' then raise exception 'invalid_value'; end if;
+  if length(p_conf::text) > 100000 then raise exception 'too_big'; end if;
+  update blop_conf set conf = p_conf, updated_at = now() where id = 1;
+  return json_build_object('at', now());
+end $$;
+
+-- Ajoute (p_id null) ou modifie une leçon. Caractères de contrôle retirés (retours à la ligne gardés).
+create or replace function public.blop_teach(p_key text, p_id bigint, p_kind text, p_q text, p_a text, p_tags text default '', p_emotion text default '') returns bigint
+language plpgsql security definer set search_path = public as $$
+declare v_id bigint; v_q text; v_a text; v_max integer;
+begin
+  perform blop_admin_check(p_key);
+  if p_kind is null or p_kind not in ('qa', 'fait', 'texte', 'correction') then raise exception 'invalid_kind'; end if;
+  v_q := btrim(regexp_replace(coalesce(p_q, ''), E'[\\x00-\\x09\\x0b-\\x1f\\x7f]', '', 'g'));
+  v_a := btrim(regexp_replace(coalesce(p_a, ''), E'[\\x00-\\x09\\x0b-\\x1f\\x7f]', '', 'g'));
+  v_max := case when p_kind = 'texte' then 30000 else 4000 end;
+  if v_a = '' or length(v_a) > v_max or length(v_q) > 2000 then raise exception 'invalid_text'; end if;
+  if p_kind in ('qa', 'correction') and v_q = '' then raise exception 'invalid_text'; end if;
+  if p_id is null then
+    if (select count(*) from blop_lessons) >= 5000 then raise exception 'too_many'; end if;
+    insert into blop_lessons (kind, q, a, tags, emotion) values (p_kind, v_q, v_a, left(coalesce(p_tags, ''), 200), left(coalesce(p_emotion, ''), 40)) returning id into v_id;
+  else
+    update blop_lessons set kind = p_kind, q = v_q, a = v_a, tags = left(coalesce(p_tags, ''), 200), emotion = left(coalesce(p_emotion, ''), 40), at = now() where id = p_id returning id into v_id;
+    if v_id is null then raise exception 'not_found'; end if;
+  end if;
+  return v_id;
+end $$;
+
+create or replace function public.blop_forget(p_key text, p_id bigint) returns void
+language plpgsql security definer set search_path = public as $$
+begin perform blop_admin_check(p_key); delete from blop_lessons where id = p_id; end $$;
+
+-- Un visiteur pose une question inconnue : comptée (sans rien sur la personne). 1 000 questions gardées au plus.
+create or replace function public.blop_miss(p_q text) returns void
+language plpgsql security definer set search_path = public as $$
+declare v_q text := left(btrim(regexp_replace(coalesce(p_q, ''), '[[:cntrl:]]', ' ', 'g')), 300); v_k text;
+begin
+  v_k := left(regexp_replace(lower(v_q), '[^[:alnum:]]+', ' ', 'g'), 300); v_k := btrim(v_k);
+  if length(v_k) < 2 then return; end if;
+  insert into blop_misses (k, q) values (v_k, v_q) on conflict (k) do update set n = blop_misses.n + 1, at = now();
+  delete from blop_misses where k in (select m.k from blop_misses m order by m.at desc offset 1000);
+end $$;
+
+create or replace function public.blop_misses_list(p_key text) returns json
+language plpgsql stable security definer set search_path = public as $$
+begin
+  perform blop_admin_check(p_key);
+  return coalesce((select json_agg(json_build_object('k', m.k, 'q', m.q, 'n', m.n, 'at', m.at) order by m.n desc, m.at desc) from (select * from blop_misses order by n desc, at desc limit 200) m), '[]'::json);
+end $$;
+
+create or replace function public.blop_miss_done(p_key text, p_k text) returns void
+language plpgsql security definer set search_path = public as $$
+begin perform blop_admin_check(p_key); delete from blop_misses where k = p_k; end $$;
+
+revoke all on function public.blop_claim(text), public.blop_status(), public.blop_get(), public.blop_set_conf(text, jsonb), public.blop_teach(text, bigint, text, text, text, text, text),
+  public.blop_forget(text, bigint), public.blop_miss(text), public.blop_misses_list(text), public.blop_miss_done(text, text) from public, anon, authenticated;
+grant execute on function public.blop_claim(text), public.blop_status(), public.blop_get(), public.blop_set_conf(text, jsonb), public.blop_teach(text, bigint, text, text, text, text, text),
+  public.blop_forget(text, bigint), public.blop_miss(text), public.blop_misses_list(text), public.blop_miss_done(text, text) to anon, authenticated;

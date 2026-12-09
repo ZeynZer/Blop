@@ -1,0 +1,39 @@
+// Tests de Blop (maths, compréhension, émotions, automatisations, réseau) : node tools/test.mjs
+import assert from 'node:assert/strict';
+import { solve } from '../js/math.js';
+import * as B from '../js/core.js';
+let n = 0; const ok = (c, m) => { assert.ok(c, m); n++; };
+const S = (q) => (solve(q) || {}).text;
+ok(S('combien font 12 fois 7 ?') === '84', 'fois'); ok(S('2+3*4') === '14', 'priorités'); ok(S('(2+3)*4') === '20', 'parenthèses');
+ok(S('2^10') === '1 024', 'puissance'); ok(S('racine carrée de 144') === '12', 'racine'); ok(S('15% de 80') === '12', 'pourcentage');
+ok(S('résous 2x + 3 = 7') === 'x = 2', 'équation'); ok(S('x^2 - 5x + 6 = 0') === 'x = 2 ou x = 3', 'second degré');
+ok(S('convertis 3 km en m') === '3 km = 3 000 m', 'conversion'); ok(S('100 degrés fahrenheit en celsius') === '100 °F = 37,78 °C', 'température');
+ok(S('5!') === '120', 'factorielle'); ok(/^Oui/.test(S('97 est-il premier ?')), 'premier'); ok(S('décompose 360') === '360 = 2^3 × 3^2 × 5', 'décomposition');
+ok(S('pgcd de 12 et 18') === 'PGCD(12, 18) = 6', 'pgcd'); ok(S('sin 30 degrés') === '0,5', 'degrés'); ok(S('combien fait 3,5 plus 1,25') === '4,75', 'virgule');
+ok(solve('bonjour ça va') === null && solve('j\'ai 12 ans') === null, 'pas des maths'); ok(/^Vrai/.test(S('2 + 2 = 4')), 'égalité');
+ok(solve('sin 1', { fonctions: false }).text.includes('désactivées') && solve('12 * 7', { on: false }) === null, 'réglages maths');
+const lessons = [
+  { id: 1, kind: 'qa', q: 'c est quoi critical\nparle moi de critical', a: 'Critical est un jeu de fusion d\'astres.', emotion: 'joie' },
+  { id: 2, kind: 'qa', q: 'quel est ton plat prefere', a: 'Les pâtes.\n---\nLa gelée.', emotion: '' },
+  { id: 3, kind: 'texte', q: '', a: 'Les comètes viennent du nuage de Oort. Un trou noir est une région où rien ne s\'échappe. Le Soleil est une étoile.' },
+];
+const conf = B.fillConf({ autos: [{ nom: 'promo', quand: 'contient', motif: 'promo', reponses: ['Promo pour {nom} !'], emotion: 'amour', boutons: ['Voir'] }, { quand: 'inconnu', reponses: ['Mystère…'] }], perso: { creativite: 0, expressivite: 0, emojis: 0 } });
+const t = B.train(lessons, conf, { ms: 4000, seed: 3 });
+ok(t.acc > 0.85, 'réseau : précision ' + t.acc);
+const model = { net: B.packNet(t.net), ids: t.ids, hash: B.trainHash(lessons, conf), acc: t.acc };
+const back = B.unpackNet(JSON.parse(JSON.stringify(model.net))); ok(back.W1.length === B.DIM * back.H && back.C === t.ids.length, 'format publié');
+const brain = B.createBrain({ conf, lessons, model: JSON.parse(JSON.stringify(model)) }), ctx = { rng: B.rngOf(1) };
+ok(brain.info.state === 'a-jour', 'modèle à jour');
+const R = (q) => B.reply(brain, q, ctx);
+let r = R('je m\'appelle Zeyn'); ok(r.source === 'mémoire' && ctx.user === 'Zeyn', 'prénom');
+r = R('il y a une promo ?'); ok(r.source === 'automatisation' && r.text === 'Promo pour Zeyn !' && r.emotion === 'amour' && r.buttons[0] === 'Voir', 'automatisation');
+r = R('c koi critikal'); ok(r.source === 'leçon' && r.lessonId === 1 && r.emotion === 'joie', 'leçon avec fautes : ' + JSON.stringify(r));
+r = R('ton plat préféré ?'); ok(r.source === 'leçon' && ['Les pâtes.', 'La gelée.'].includes(r.text), 'réponses au choix');
+r = R('c\'est quoi un trou noir'); ok(r.source === 'savoir' && /trou noir est une région/.test(r.text), 'texte lu : ' + r.text);
+r = R('combien font 6 fois 7'); ok(r.source === 'maths' && /42$/.test(r.text), 'maths');
+r = R('quelle est la capitale du pérou'); ok(r.source === 'inconnu' && r.text === 'Mystère…', 'inconnu personnalisé : ' + JSON.stringify(r));
+r = R('tu es nul'); ok(r.emotion === 'colere', 'émotion détectée');
+r = R('salut'); ok(r.source === 'base', 'bavardage de base');
+const b2 = B.createBrain({ conf, lessons: [...lessons, { id: 4, kind: 'qa', q: 'tu aimes la musique', a: 'J\'adore le synthé.' }], model });
+ok(b2.info.state === 'ancien' && B.reply(b2, 'est ce que tu aimes la musique', { rng: B.rngOf(2) }).lessonId === 4, 'leçon toute neuve comprise sans réentraînement');
+console.log(`Blop : ${n} vérifications OK`);
