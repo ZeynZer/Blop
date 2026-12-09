@@ -58,7 +58,7 @@ const brain = createBrain({ conf: fillConf({}), lessons: [], savoir: { pages } }
 for (const p of pages) { const r = reply(brain, `c'est quoi ${p.t} ?`, { rng: () => 0.99 }); if (r && r.source === 'savoir' && r.wiki === p.t) ok++; }
 const ev = { ok: pages.length ? ok / pages.length : 0, n: pages.length };
 say(`auto-évaluation : ${ok}/${pages.length} sujets retrouvés (${(ev.ok * 100).toFixed(1)} %)`);
-const changed = added + near > 0 || !prev.eval || Math.abs(prev.eval.ok - ev.ok) > 0.001;
+const changed = added + near > 0 || (pages.length > 0 && (!prev.eval || Math.abs(prev.eval.ok - ev.ok) > 0.001));
 if (changed) { fs.mkdirSync(OUT.replace(/\/[^/]*$/, ''), { recursive: true }); fs.writeFileSync(OUT, JSON.stringify({ v: 1, at: new Date().toISOString(), eval: ev, pages })); }
 say(changed ? `publié : ${added} nouveaux, ${near} voisins` : 'rien de nouveau');
 setOut('learned', changed ? 'oui' : 'non'); setOut('added', added + near);
