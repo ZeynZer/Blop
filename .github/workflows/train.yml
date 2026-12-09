@@ -1,6 +1,8 @@
 # Blop — entraînement continu sur les machines gratuites de GitHub (dépôt public).
-# Chaque heure : lit les leçons et réglages (Supabase, blop_get), entraîne le réseau de compréhension (tools/train.mjs, 8 min)
-# et publie model/model.json sur main s'il y a du nouveau (leçons changées) ou un progrès sur les phrases d'examen.
+# Chaque heure :
+#  1. étudie sur Wikipédia les sujets abordés par les visiteurs (tools/learn.mjs) → model/savoir.json ;
+#  2. lit les leçons et réglages (Supabase, blop_get), entraîne le réseau de compréhension (tools/train.mjs, 8 min)
+#     → model/model.json s'il y a du nouveau (leçons changées) ou un progrès sur les phrases d'examen.
 # À la main : Actions › Entraînement de Blop › Run workflow. Pour arrêter : désactiver le workflow dans Actions.
 name: Entraînement de Blop
 on:
@@ -17,13 +19,18 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with: { node-version: 22 }
+      - id: s
+        name: Étudier (Wikipédia)
+        run: node tools/learn.mjs --max 40
+        continue-on-error: true
       - id: t
+        name: Entraîner
         run: node tools/train.mjs --minutes 8
       - name: Publier
-        if: steps.t.outputs.changed == 'oui'
+        if: steps.t.outputs.changed == 'oui' || steps.s.outputs.learned == 'oui'
         run: |
           git config user.name "blop"; git config user.email "blop@users.noreply.github.com"
-          git add model/model.json
-          git commit -q -m "Cerveau de Blop : version ${{ steps.t.outputs.version }}"
+          git add model/
+          git commit -q -m "Cerveau de Blop : ${{ steps.t.outputs.changed == 'oui' && format('version {0}', steps.t.outputs.version) || 'entraînement' }}${{ steps.s.outputs.learned == 'oui' && format(', {0} sujets étudiés', steps.s.outputs.added) || '' }}"
           for i in 1 2 3 4 5; do git pull -q --rebase origin main && git push -q origin HEAD:main && exit 0; sleep $((i * 10)); done
           exit 1

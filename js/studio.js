@@ -12,6 +12,7 @@ const ago = (iso) => { if (!iso) return 'jamais'; const m = Math.max(0, Math.rou
 const I = (p) => `<svg viewBox="0 0 24 24">${p}</svg>`;
 const SECTIONS = [
   ['inbox', 'À apprendre', '#ff9500', I('<path d="M4 13h4l1.5 3h5L16 13h4"/><path d="M5 13l2-7h10l2 7v5H5z"/>')],
+  ['ia', 'IA complète', '#007aff', I('<path d="M12 3l1.8 4.6L18.5 9l-4.7 1.6L12 15l-1.8-4.4L5.5 9l4.7-1.4z"/><path d="M18 15l.8 2 2 .8-2 .8-.8 2-.8-2-2-.8 2-.8z"/>')],
   ['lessons', 'Leçons', '#0a84ff', I('<path d="M5 4.5h9a3 3 0 0 1 3 3V20H8a3 3 0 0 1-3-3z"/><path d="M5 17a3 3 0 0 1 3-3h9"/>')],
   ['look', 'Apparence', '#ff2d55', I('<circle cx="12" cy="12" r="8"/><circle cx="9" cy="10" r="1.2"/><circle cx="15" cy="10" r="1.2"/><path d="M9 15c1.6 1.3 4.4 1.3 6 0"/>')],
   ['emo', 'Émotions', '#ff3b30', I('<path d="M12 20s-7-4.3-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.7-7 10-7 10z"/>')],
@@ -61,7 +62,7 @@ export function open(B) {
     view = k; paintNav(); root.classList.add('detail'); pane.textContent = ''; pane.scrollTop = 0;
     const inner = make('div', 'st-inner'), head = make('div', 'st-head'), back = make('button', 'st-back', BACK + 'Studio'); back.addEventListener('click', () => root.classList.remove('detail'));
     savedEl = make('span', 'saved'); head.append(back); const s = SECTIONS.find((x) => x[0] === k); const h2 = make('h2', '', esc(s[1])); head.append(h2, savedEl); inner.append(head); pane.append(inner);
-    ({ inbox, lessons, look, emo, auto, math, perso, train })[k](inner);
+    ({ inbox, ia, lessons, look, emo, auto, math, perso, train })[k](inner);
   }
 
   /* ---------- à apprendre ---------- */
@@ -205,6 +206,28 @@ export function open(B) {
       cap('Quand il ne sait pas'), group(area(() => (P.inconnu || []).join('\n'), u('inconnu', (x) => x.split('\n').map((w) => w.trim()).filter(Boolean).slice(0, 20)), 'Une phrase par ligne', '', 3)),
       cap('Synonymes'), group(area(() => conf.synonymes.map((g) => g.join(', ')).join('\n'), (x) => { conf.synonymes = x.split('\n').map((l) => l.split(',').map((w) => w.trim()).filter(Boolean)).filter((g) => g.length > 1).slice(0, 200); save(); }, 'salut, bonjour, coucou', '', 4)),
       foot('Un groupe par ligne, le premier mot est la référence. Ils l\'aident à comprendre les tournures différentes et servent à inventer ses phrases d\'entraînement.'));
+  }
+
+  /* ---------- IA complète ---------- */
+  function ia(el) {
+    const A = conf.ia, u = (k, f) => (x) => { A[k] = f ? f(x) : x; save(); };
+    const W = (B.savoir && B.savoir.pages) || [], ev = B.savoir && B.savoir.eval;
+    el.append(foot('Un vrai modèle de langage ouvert, téléchargé une fois sur l\'appareil de chaque visiteur qui l\'active, et qui tourne chez lui en privé (gratuit, sans clé). Il garde la personnalité, l\'humeur et les émotions de Blop, s\'appuie sur tes leçons et cherche sur Wikipédia. Les règles, les calculs exacts et les leçons sûres restent prioritaires.'),
+      group(sw('IA complète', () => A.on !== false, u('on')),
+        sel('Modèle', [['auto', 'Automatique'], ['standard', 'Standard · LFM3 1,7 md (1,1 Go)'], ['leger', 'Léger · Gemma 3 1 md (0,8 Go)'], ['perso', 'Autre (Hugging Face)']], () => A.modele || 'auto', (x) => { A.modele = x; save(); show('ia'); }),
+        A.modele === 'perso' ? txt('Identifiant', () => A.perso, u('perso'), 'onnx-community/…', 120) : null,
+        sw('Chercher sur Wikipédia', () => A.wiki !== false, u('wiki')),
+        sw('Télécharger d\'office sur ordinateur', () => !!A.auto, u('auto'))),
+      foot('Automatique : le standard sur un ordinateur avec carte graphique (WebGPU), le léger sur téléphone. Sans WebGPU, les deux passent à Qwen3 0,6 md (0,9 Go, sur le processeur, plus lent et moins fort). Sans « d\'office », chacun l\'active d\'un geste (carte sur l\'accueil ou nom de Blop en haut).'),
+      cap('Style des réponses'), group(rng('Imagination', 0, 1, 0.05, () => A.temperature, u('temperature')), sel('Longueur max.', [[200, 'Courte'], [400, 'Normale'], [800, 'Longue'], [1500, 'Très longue']], () => A.longueur, u('longueur', Number))),
+      foot('Imagination : 0 = toujours la réponse la plus sûre, 1 = plus varié mais plus d\'erreurs.'),
+      cap('Consignes'), group(area(() => A.consignes, u('consignes', (x) => x.slice(0, 2000)), 'Ex. : Tu adores l\'astronomie. Tu finis souvent par une question. Tu ne parles jamais de politique.', 'Ajoutées à sa personnalité à chaque réponse (2 000 caractères max.).', 4)),
+      cap('Savoir étudié seul'), group(
+        row(W.length ? `${W.length} sujets appris sur Wikipédia${B.savoir.at ? ', ' + ago(B.savoir.at) : ''}` : 'Rien encore : il étudie chaque heure les sujets que les visiteurs abordent.'),
+        ev ? row(`Auto-évaluation : il retrouve ${Math.round(ev.ok * 100)} % des sujets appris sans l'IA complète`) : null,
+        ...W.slice(0, 8).map((p) => row('· ' + p.t)),
+        (() => { const r = make('div', 'row'), i = make('input'), b = make('button', 'btn', 'Étudier'); i.placeholder = 'Un sujet à étudier (ex. Photosynthèse)'; i.maxLength = 120; i.style.flex = '1'; b.addEventListener('click', async () => { const t = i.value.trim(); if (!t) return; await API.seen(t); i.value = ''; B.toast('Ajouté : il l\'étudiera à la prochaine séance'); }); r.append(i, b); return r; })()),
+      foot('Chaque heure sur GitHub, il lit sur Wikipédia les sujets abordés (et ceux que tu ajoutes), les retient dans model/savoir.json, puis vérifie qu\'il sait en parler. Ce savoir sert aussi au cerveau rapide.'));
   }
 
   /* ---------- entraînement ---------- */

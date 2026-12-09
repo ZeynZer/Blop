@@ -21,12 +21,14 @@ export const PERSO = {
   inconnu: ['Hmm, ça je ne le sais pas encore… Tu peux me l\'apprendre ?', 'Je ne sais pas (encore) ! Mon créateur doit me l\'apprendre.', 'Aucune idée… mais j\'apprends vite !'],
   expressivite: 0.35, emojis: 1, creativite: 0.2, base: true, etapesMaths: true, precision: 0.5,
 };
-export const DEFAULT_CONF = () => ({ v: 1, perso: { ...PERSO }, look: { ...LOOK }, emotions: EMOTIONS.map((e) => ({ ...e, mots: [...e.mots], phrases: [...e.phrases] })), autos: [], maths: { ...MATH_DEFAULT }, synonymes: [['salut', 'bonjour', 'coucou', 'hello', 'yo', 'hey', 'bonsoir'], ['voiture', 'auto', 'bagnole'], ['jeu', 'partie'], ['astre', 'planete', 'etoile']] });
+// IA complète : vrai modèle de langage ouvert qui tourne dans le navigateur (js/llm.js).
+export const IA = { on: true, modele: 'auto', perso: '', temperature: 0.4, longueur: 400, consignes: '', wiki: true, auto: false };
+export const DEFAULT_CONF = () => ({ v: 1, ia: { ...IA }, perso: { ...PERSO }, look: { ...LOOK }, emotions: EMOTIONS.map((e) => ({ ...e, mots: [...e.mots], phrases: [...e.phrases] })), autos: [], maths: { ...MATH_DEFAULT }, synonymes: [['salut', 'bonjour', 'coucou', 'hello', 'yo', 'hey', 'bonsoir'], ['voiture', 'auto', 'bagnole'], ['jeu', 'partie'], ['astre', 'planete', 'etoile']] });
 export function fillConf(c) {
   const d = DEFAULT_CONF(); c = c && typeof c === 'object' ? c : {};
   const emos = Array.isArray(c.emotions) && c.emotions.length ? c.emotions.map((e) => ({ ...EMOTIONS[0], mots: [], phrases: [], ...e })) : d.emotions;
   if (!emos.some((e) => e.id === 'neutre')) emos.unshift({ ...EMOTIONS[0] });
-  return { ...d, ...c, perso: { ...d.perso, ...(c.perso || {}) }, look: { ...d.look, ...(c.look || {}) }, maths: { ...d.maths, ...(c.maths || {}) }, emotions: emos, autos: Array.isArray(c.autos) ? c.autos : [], synonymes: Array.isArray(c.synonymes) ? c.synonymes : d.synonymes };
+  return { ...d, ...c, ia: { ...d.ia, ...(c.ia || {}) }, perso: { ...d.perso, ...(c.perso || {}) }, look: { ...d.look, ...(c.look || {}) }, maths: { ...d.maths, ...(c.maths || {}) }, emotions: emos, autos: Array.isArray(c.autos) ? c.autos : [], synonymes: Array.isArray(c.synonymes) ? c.synonymes : d.synonymes };
 }
 
 /* ============================== bavardage de base (remplaçable par des leçons) ============================== */
@@ -185,7 +187,7 @@ function dream(chain, seedStems, rng) {
 }
 
 /* ============================== cerveau ============================== */
-export function createBrain({ conf, lessons = [], model = null } = {}) {
+export function createBrain({ conf, lessons = [], model = null, savoir = null } = {}) {
   conf = fillConf(conf); const syn = synMap(conf), byId = new Map(lessons.map((l) => [String(l.id), l]));
   const docs = [];
   for (const l of lessons) {
@@ -193,6 +195,9 @@ export function createBrain({ conf, lessons = [], model = null } = {}) {
     if (l.kind === 'fait') { docs.push({ fact: true, f: features((l.q || '') + ' ' + l.a, syn), lesson: l, text: l.a }); }
     if (l.kind === 'texte') sentences(l.a).forEach((s, k) => docs.push({ fact: true, f: features(s, syn), lesson: l, text: s, k }));
   }
+  // savoir appris seul sur Wikipédia (model/savoir.json, robot GitHub)
+  const wiki = (savoir && Array.isArray(savoir.pages) ? savoir.pages : []).map((p) => ({ id: 'w' + p.t, kind: 'texte', q: p.t, a: p.x, wiki: true, url: p.u }));
+  for (const l of wiki) sentences(l.a).slice(0, 12).forEach((s, k) => docs.push({ fact: true, f: features(l.q + ' ' + s, syn), lesson: l, text: s, k }));
   if (conf.perso.base !== false) for (const b of BASE) for (const q of b.q) docs.push({ cls: 'B' + b.id, f: features(q, syn), base: b });
   const vocab = new Set(); for (const l of lessons) for (const w of words((l.q || '') + ' ' + (l.kind === 'fait' || l.kind === 'texte' ? l.a : ''))) if (w.length >= 5) vocab.add(w);
   if (conf.perso.base !== false) for (const b of BASE) for (const w of words(b.q.join(' '))) if (w.length >= 5) vocab.add(w);
@@ -202,7 +207,7 @@ export function createBrain({ conf, lessons = [], model = null } = {}) {
   for (const d of docs) { let n = 0; d.w = new Map(d.f.idx.map((i, k) => { const v = d.f.val[k] * idf(i); n += v * v; return [i, v]; })); d.n = Math.sqrt(n) || 1; }
   let net = null, info = { state: 'aucun' };
   if (model && model.net) { try { net = unpackNet(model.net); info = { state: model.hash === trainHash(lessons, conf) ? 'a-jour' : 'ancien', at: model.at, acc: model.acc, version: model.version, classes: model.ids.length - 1 }; } catch (e) { net = null; info = { state: 'illisible' }; } }
-  return { conf, lessons, byId, docs, syn, model, net, info, chain: buildChain(lessons), idf, clsStems, vocab };
+  return { conf, lessons, byId, docs, syn, model, net, info, chain: buildChain(lessons), idf, clsStems, vocab, wiki };
 }
 function search(brain, f, msg) {
   const def = words(msg || '').filter((w) => !STOP.has(w) && !ASK.has(w)).join(' ');
@@ -280,9 +285,9 @@ export function reply(brain, msg, ctx = {}) {
   const factOk = S.fact && S.fact.s >= thr * 0.85;
   if (best && best.s >= thr && !(factOk && S.fact.s > best.s + 0.1)) {
     if (best.cls[0] === 'L') { const l = brain.byId.get(best.cls.slice(1)), as = answers(l.a); return out(fill(pick(as.length ? as : ['…'], rng), brain, ctx, { question: msg }), 'leçon', { emotion: l.emotion || '', strong: !!l.emotion, lessonId: l.id, conf: best.s, how: best.how, p: best.p }); }
-    const b = BASE.find((x) => 'B' + x.id === best.cls); return out(fill(pick(b.a, rng), brain, ctx, { question: msg }), 'base', { emotion: b.emo, conf: best.s, how: best.how, p: best.p });
+    const b = BASE.find((x) => 'B' + x.id === best.cls); return out(fill(pick(b.a, rng), brain, ctx, { question: msg }), 'base', { emotion: b.emo, conf: best.s, how: best.how, p: best.p, baseId: b.id });
   }
-  if (factOk) { const l = S.fact.d.lesson; return out((S.fact.s < thr ? pick(['Je crois que… ', 'Si j\'ai bien retenu : ', 'D\'après ce que j\'ai lu : '], rng) : '') + S.fact.d.text, 'savoir', { emotion: l.emotion || '', lessonId: l.id, conf: S.fact.s, how: 'recherche' }); }
+  if (factOk) { const l = S.fact.d.lesson; if (l.wiki) return out((S.fact.s < thr ? 'D\'après ce que j\'ai étudié : ' : '') + S.fact.d.text, 'savoir', { emotion: '', wiki: l.q, conf: S.fact.s, how: 'recherche' }); return out((S.fact.s < thr ? pick(['Je crois que… ', 'Si j\'ai bien retenu : ', 'D\'après ce que j\'ai lu : '], rng) : '') + S.fact.d.text, 'savoir', { emotion: l.emotion || '', lessonId: l.id, conf: S.fact.s, how: 'recherche' }); }
   // 5. rêverie
   if ((+P.creativite || 0) > 0 && rng() < +P.creativite * 1.5) { const d = dream(brain.chain, f.stems, rng); if (d) return out(`${pick(['Hmm… ça me fait penser à ça : ', 'Je ne suis pas sûr, mais… ', 'Laisse-moi rêver un peu : '], rng)}« ${d} »`, 'rêverie', { emotion: 'malice' }); }
   // 6. inconnu
@@ -306,4 +311,60 @@ function finish(brain, ctx, msg, r, quiet) {
   if (r.reaction) text = r.text;
   if ((+P.emojis || 0) > 0 && e.emoji && e.id !== 'neutre' && r.source !== 'maths' && rng() < (+P.emojis >= 2 ? 0.9 : 0.4) && !text.includes(e.emoji)) text += ' ' + e.emoji;
   return { ...r, text, emotion: e.id, mood: { ...ctx.mood } };
+}
+
+/* ============================== IA complète (modèle de langage) ============================== */
+// Ce que Blop sait déjà sur la question : leçons proches et passages de savoir, donnés au modèle comme contexte.
+export function knowledgeFor(brain, msg, max = 4) {
+  const fixed = words(msg).map((w) => (w.length < 5 || brain.vocab.has(w) ? w : [...brain.vocab].find((v) => lev1(w, v)) || w)).join(' ');
+  const f = features(fixed, brain.syn), q = new Map(f.idx.map((i, k) => [i, f.val[k] * brain.idf(i)])); let n = 0; for (const v of q.values()) n += v * v; n = Math.sqrt(n) || 1;
+  const hits = new Map();
+  for (const d of brain.docs) {
+    if (d.base) continue; let s = 0; for (const [i, v] of q) { const w = d.w.get(i); if (w) s += v * w; } s = (s / (n * d.n)) * (0.4 + 0.6 * coverage(f.stems, d.f.stems));
+    const key = d.lesson.id; if (s < 0.16 || (hits.has(key) && hits.get(key).s >= s)) continue; hits.set(key, { s, d });
+  }
+  return [...hits.values()].sort((a, b) => b.s - a.s).slice(0, max).map(({ s, d }) => {
+    const l = d.lesson;
+    if (d.cls) return { s, id: l.id, title: splitLines(l.q)[0], text: answers(l.a).map((a) => fill(a, brain, {})).join(' / ').slice(0, 600), qa: true };
+    return { s, id: l.id, title: l.wiki ? l.q : splitLines(l.q)[0] || '', text: String(l.a).slice(0, l.wiki ? 1400 : 900), wiki: !!l.wiki };
+  });
+}
+// Mots utiles d'une question (pour chercher sur Wikipédia).
+export function topicOf(msg) {
+  const w = String(msg || '').replace(/[?!.,;:«»"]/g, ' ').replace(/\s+/g, ' ').trim();
+  const cut = w.replace(/^(?:(?:dis|explique|parle|raconte)[- ]?(?:moi)?|(?:est[- ]ce que )?(?:tu (?:sais|connais|peux)(?: me dire)?)|c'?\s?est quoi|qu'?\s?est[- ]ce que?(?: c'?est| sont)?|qui (?:est|était|sont|a (?:inventé|créé|découvert|écrit|fait))|quel(?:le)?s? (?:est|sont|était)|que|quoi|pourquoi|comment|combien|où|quand)(?:\s+|$)/i, '');
+  const t = cut.replace(/^(?:(?:le|la|les|un|une|des|du|de la|de|l'|d'|ce que c'est|ce qu'est|sur)\s*)+/i, '').replace(/\s+(?:simplement|rapidement|en bref|en (?:quelques|deux|trois) mots|en détail|stp|svp|s'il te pla[iî]t|pour un enfant|pour les nuls)\b.*$/i, '').trim();
+  return t || w;
+}
+export const SMALLTALK = new Set(['salut', 'cava', 'merci', 'aurevoir', 'oui', 'non', 'humeur', 'blague']);
+// La question appelle-t-elle des connaissances (et donc une recherche) ?
+export function wantsFacts(msg) {
+  const n = ' ' + words(msg).join(' ') + ' ', content = words(msg).filter((w) => !STOP.has(w) && !ASK.has(w) && w.length > 2);
+  if (!content.length) return false;
+  return /\b(qui|quoi|quel|quelle|quels|quelles|pourquoi|comment|combien|ou|quand|explique|definition|definis|parle|raconte|histoire|c est quoi|qu est ce)\b/.test(n) || /\?\s*$/.test(msg) || content.length >= 4;
+}
+// Consignes données au modèle : personnalité, humeur, savoir de l'admin.
+export function systemPrompt(brain, ctx = {}, know = [], extra = []) {
+  const c = brain.conf, P = c.perso, ia = c.ia || IA, e = emotionOf(brain, ctx.mood && ctx.mood.id), now = ctx.now ? new Date(ctx.now) : new Date();
+  const lines = [
+    `Tu es ${P.nom}, une IA. ${P.bio}`,
+    `Tu parles français, tu tutoies, ton ton est chaleureux, vif et clair. Tu réponds directement à la question, sans te présenter ni répéter ton nom, sans formule d'introduction.`,
+    `Sois juste et précis. Si tu ne sais pas ou si tu n'es pas sûr, dis-le simplement au lieu d'inventer.`,
+    `Réponses courtes (2 à 5 phrases) sauf si on te demande plus de détails, une liste, un texte ou du code.${(+P.emojis || 0) === 0 ? ' N\'utilise pas d\'émojis.' : (+P.emojis >= 2 ? ' Tu peux mettre quelques émojis.' : ' Un émoji de temps en temps, pas plus.')}`,
+    `Nous sommes le ${now.toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}, il est ${now.getHours()} h ${pad(now.getMinutes())}.`,
+  ];
+  if (ctx.user) lines.push(`La personne s'appelle ${ctx.user}.`);
+  if (e.id !== 'neutre') lines.push(`Ton humeur du moment : ${(e.nom || e.id).toLowerCase()}. Laisse-la transparaître un peu.`);
+  if (ia.consignes) lines.push(String(ia.consignes).slice(0, 2000));
+  const k = know.filter((x) => x.qa);
+  if (k.length) lines.push('Ce que ton créateur t\'a appris (c\'est la vérité, utilise-le en priorité, reformule naturellement) :\n' + k.map((x) => `- « ${x.title} » → ${x.text}`).join('\n'));
+  const f = [...know.filter((x) => !x.qa), ...extra];
+  if (f.length) lines.push('Informations utiles (sers-t\'en si elles répondent à la question, sans les citer mot pour mot ni dire « selon le texte ») :\n' + f.map((x) => `[${x.title}] ${x.text}`).join('\n'));
+  return lines.join('\n');
+}
+// Humeur après une réponse du modèle : émotion lue dans la question puis dans la réponse.
+export function settle(brain, ctx, msg, text) {
+  const c2 = { ...ctx, rng: ctx.rng || Math.random };
+  finish(brain, c2, msg, { text, source: 'ia', emotion: detectEmotion(brain, text) || '' }, true);
+  ctx.mood = c2.mood; return { emotion: c2.mood.id, mood: { ...c2.mood } };
 }

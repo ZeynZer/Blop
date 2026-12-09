@@ -25,4 +25,11 @@ export async function loadModel() {
   }
   return null;
 }
+export async function loadSavoir() {
+  for (const u of [`model/savoir.json?t=${Date.now()}`, `https://raw.githubusercontent.com/${REPO}/main/model/savoir.json?t=${Date.now()}`]) {
+    try { const r = await fetch(u, { cache: 'no-store' }); if (r.ok) return await r.json(); } catch (e) { /* suivant */ }
+  }
+  return null;
+}
+export const seen = (t) => rpc('blop_seen', { p_t: t }).catch(() => {});
 export const miss = (q) => rpc('blop_miss', { p_q: q }).catch(() => {});

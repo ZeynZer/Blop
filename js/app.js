@@ -1,6 +1,7 @@
 // Blop — application de discussion (style épuré). Tout le « cerveau » tourne dans le navigateur (js/core.js) :
 // leçons et réglages lus sur Supabase, réseau de neurones entraîné sur GitHub (model/model.json).
-import { createBrain, reply, welcome, fillConf, emotionOf, rngOf } from './core.js';
+import { createBrain, reply, welcome, fillConf, emotionOf, rngOf, knowledgeFor, systemPrompt, wantsFacts, topicOf, settle, SMALLTALK } from './core.js';
+import * as LLM from './llm.js';
 import { drawBlop, BlopView } from './face.js';
 import * as API from './api.js';
 
@@ -13,17 +14,19 @@ const ICON = {
   fix: '<svg viewBox="0 0 24 24"><path d="M4 20h4L19 9a2.8 2.8 0 0 0-4-4L4 16z"/></svg>',
   trash: '<svg viewBox="0 0 24 24"><path d="M5 7h14M10 7V5h4v2M7 7l1 12h8l1-12"/></svg>',
   studio: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 3v2.5M12 18.5V21M3 12h2.5M18.5 12H21M5.6 5.6l1.8 1.8M16.6 16.6l1.8 1.8M5.6 18.4l1.8-1.8M16.6 7.4l1.8-1.8"/></svg>',
+  stop: '<svg viewBox="0 0 24 24"><rect x="7" y="7" width="10" height="10" rx="2" fill="currentColor" stroke="none"/></svg>',
+  up: '<svg viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></svg>',
   key: '<svg viewBox="0 0 24 24"><circle cx="8" cy="15" r="4"/><path d="M11 12l8-8M16 7l2 2M14 9l2 2"/></svg>',
 };
 const SUGG = [['Qui es-tu ?', 'et que sais-tu faire'], ['Résous 2x + 3 = 7', 'avec les étapes'], ['Raconte une blague', 'pour sourire'], ['Combien font 15 % de 80 ?', 'calcul rapide']];
 
 /* ---------- état ---------- */
-const S = { conf: fillConf({}), lessons: [], model: null, brain: null, chats: [], cur: null, busy: false, misses: 0 };
+const S = { conf: fillConf({}), lessons: [], model: null, savoir: null, brain: null, chats: [], cur: null, busy: false, gen: false, misses: 0 };
 const CHATS = 'blop.chats.v1';
 const loadChats = () => { try { const c = JSON.parse(localStorage.getItem(CHATS)); return Array.isArray(c) ? c : []; } catch (e) { return []; } };
 const saveChats = () => { try { localStorage.setItem(CHATS, JSON.stringify(S.chats.filter((c) => c.msgs.length).slice(0, 60))); } catch (e) { /* plein */ } };
 const current = () => S.chats.find((c) => c.id === S.cur);
-function rebuild() { S.brain = createBrain({ conf: S.conf, lessons: S.lessons, model: S.model }); paintState(); paintBrand(); }
+function rebuild() { S.brain = createBrain({ conf: S.conf, lessons: S.lessons, model: S.model, savoir: S.savoir }); paintState(); paintBrand(); }
 
 /* ---------- petits outils ---------- */
 let toastT = 0;
@@ -31,9 +34,28 @@ export function toast(t) { const el = $('#toast'); el.textContent = t; el.classL
 function paintAvatar(cv, emoId, px) { const d = Math.min(3, devicePixelRatio || 1); cv.width = cv.height = Math.round(px * d); const x = cv.getContext('2d'); x.setTransform(d, 0, 0, d, 0, 0); drawBlop(x, px, S.conf.look, emotionOf(S.brain, emoId), 1.2, {}); }
 function paintBrand() { paintAvatar($('#brand-av'), 'neutre', 28); $('#brand span').textContent = S.conf.perso.nom; $('#title b').textContent = S.conf.perso.nom; $('#input').placeholder = `Message à ${S.conf.perso.nom}`; document.title = S.conf.perso.nom; }
 function paintState() {
-  const i = S.brain.info, el = $('#state');
-  el.textContent = i.state === 'aucun' || i.state === 'illisible' ? '' : `v${i.version}`;
-  el.title = i.state === 'a-jour' ? `Cerveau v${i.version}, entraîné ${new Date(i.at).toLocaleString('fr-FR')}` : 'Des leçons récentes sont comprises en mode rapide en attendant le prochain entraînement';
+  const el = $('#state'), L = LLM.L, on = S.conf.ia.on !== false;
+  el.className = ''; el.textContent = !on ? '' : L.state === 'ready' ? 'IA complète' : L.state === 'loading' ? `Chargement ${pct()}` : L.state === 'error' ? 'Mode rapide' : '';
+  if (on && L.state === 'loading') el.className = 'busy'; if (on && L.state === 'ready') el.className = 'ok';
+}
+const pct = () => (LLM.L.total ? Math.min(99, Math.floor((LLM.L.loaded / LLM.L.total) * 100)) + ' %' : '…');
+const mdInline = (t) => t.replace(/`([^`\n]+)`/g, '<code>$1</code>').replace(/\*\*([^*\n]+)\*\*/g, '<b>$1</b>').replace(/(^|[\s(])\*([^*\n]+)\*(?=[\s).,!?]|$)/g, '$1<i>$2</i>');
+// Petit Markdown sûr (le texte est échappé avant) : code, gras, listes, titres.
+function md(t) {
+  const parts = esc(t).split(/```[a-zA-Z0-9]*\n?/); let h = '';
+  parts.forEach((p, i) => {
+    if (i % 2) { h += `<pre><code>${p.replace(/\n$/, '')}</code></pre>`; return; }
+    let list = '';
+    for (const line of p.split('\n')) {
+      const ul = /^\s*[-*•]\s+(.*)/.exec(line), ol = /^\s*\d+[.)]\s+(.*)/.exec(line), hd = /^#{1,4}\s+(.*)/.exec(line);
+      const tag = ul ? 'ul' : ol ? 'ol' : '';
+      if (list && tag !== list) { h += `</${list}>`; list = ''; }
+      if (tag) { if (!list) { h += `<${tag}>`; list = tag; } h += `<li>${mdInline((ul || ol)[1])}</li>`; }
+      else if (hd) h += `<b class="h">${mdInline(hd[1])}</b>\n`; else h += mdInline(line) + '\n';
+    }
+    if (list) h += `</${list}>`;
+  });
+  return h.replace(/\n+$/, '').replace(/\n(<\/?(?:ul|ol|pre))/g, '$1').replace(/(<\/(?:ul|ol|pre)>)\n/g, '$1');
 }
 
 /* ---------- barre latérale ---------- */
@@ -71,7 +93,7 @@ function paintThread() {
     const w = welcome(S.brain, { mood: { id: 'neutre', level: 0 }, rng: rngOf(Date.now() >>> 10) });
     e.append(make('h1', '', 'Que puis-je faire pour toi ?'), make('p', '', esc(w.text)));
     const g = make('div', 'sugg'); for (const [a, b] of (Array.isArray(S.conf.perso.suggestions) && S.conf.perso.suggestions.length ? S.conf.perso.suggestions.map((s) => [s, '']) : SUGG)) { const x = make('button', '', `<b>${esc(a)}</b>${b ? `<span>${esc(b)}</span>` : ''}`); x.addEventListener('click', () => send(a)); g.append(x); }
-    e.append(g); th.append(e); heroView = new BlopView(cv); heroView.set(S.conf.look, emotionOf(S.brain, w.emotion || 'joie')); return;
+    e.append(g); const card = brainCard(); if (card) e.append(card); th.append(e); heroView = new BlopView(cv); heroView.set(S.conf.look, emotionOf(S.brain, w.emotion || 'joie')); return;
   }
   const col = make('div', 'col'); th.append(col);
   c.msgs.forEach((m, i) => col.append(msgEl(m, i === c.msgs.length - 1)));
@@ -80,16 +102,17 @@ function paintThread() {
 function msgEl(m, last) {
   if (m.who === 'me') { const d = make('div', 'msg me'); d.append(make('div', 'txt', esc(m.text))); return d; }
   const d = make('div', 'msg it'), cv = make('canvas', 'av'), body = make('div', 'body'); paintAvatar(cv, m.emo, 30);
-  const txt = make('div', 'txt', esc(m.text)); body.append(txt);
+  const txt = make('div', 'txt', md(m.text)); body.append(txt);
   if (m.steps && m.steps.length) body.append(make('ol', 'steps', m.steps.map((s) => `<li>${esc(s)}</li>`).join('')));
   if (last && m.buttons && m.buttons.length) { const q = make('div', 'qr'); for (const b of m.buttons) { const x = make('button', '', esc(b)); x.addEventListener('click', () => send(b)); q.append(x); } body.append(q); }
   body.append(acts(m, body)); d.append(cv, body); return d;
 }
-const SRC = { leçon: 'leçon', savoir: 'savoir', base: 'bavardage', maths: 'maths', automatisation: 'automatisation', mémoire: 'mémoire', rêverie: 'rêverie', inconnu: 'ne sait pas', accueil: 'accueil' };
+const SRC = { ia: 'IA complète', leçon: 'leçon', savoir: 'savoir', base: 'bavardage', maths: 'maths', automatisation: 'automatisation', mémoire: 'mémoire', rêverie: 'rêverie', inconnu: 'ne sait pas', accueil: 'accueil' };
 function acts(m, body) {
   const a = make('div', 'acts'), cp = make('button', '', ICON.copy); cp.title = 'Copier';
   cp.addEventListener('click', async () => { try { await navigator.clipboard.writeText(m.text); cp.innerHTML = ICON.ok; setTimeout(() => (cp.innerHTML = ICON.copy), 1500); } catch (e) { toast('Copie impossible'); } });
   a.append(cp);
+  if (m.wiki) { const w = make('a', 'src', `Wikipédia · ${esc(m.wiki)}`); w.href = 'https://fr.wikipedia.org/wiki/' + encodeURIComponent(m.wiki.replace(/ /g, '_')); w.target = '_blank'; w.rel = 'noopener'; a.append(w); }
   if (API.isAdmin() && m.q) {
     const fx = make('button', '', `${ICON.fix}<span>${m.src === 'inconnu' ? 'Lui apprendre' : 'Corriger'}</span>`); fx.style.display = 'flex';
     fx.addEventListener('click', () => teachInline(body, m)); a.append(fx);
@@ -111,31 +134,91 @@ function teachInline(body, m) {
     } catch (e) { ok.disabled = false; toast(e.message); }
   });
 }
+// Réponses gardées telles quelles même avec l'IA complète : règles, calculs exacts, prénom, leçons sûres, heure et date.
+const keep = (r) => ['automatisation', 'mémoire', 'maths'].includes(r.source) || (r.source === 'leçon' && (r.how === 'réseau' ? r.p >= 0.85 : r.conf >= 0.6)) || (r.source === 'base' && ['heure', 'date'].includes(r.baseId));
+function sendBtn() { const b = $('#send'); b.classList.toggle('stop', S.gen); b.innerHTML = S.gen ? ICON.stop : ICON.up; b.setAttribute('aria-label', S.gen ? 'Arrêter' : 'Envoyer'); b.disabled = !S.gen && (!$('#input').value.trim() || S.busy); }
 async function send(text) {
   text = String(text || '').trim(); if (!text || S.busy) return;
   let c = current(); if (!c) { newChat(); c = current(); }
   const inp = $('#input'); inp.value = ''; grow(); $('#send').disabled = true;
   if (!c.msgs.length) { c.title = text.slice(0, 48); }
+  const hist = c.msgs.slice(-8);
   c.msgs.push({ who: 'me', text }); c.at = Date.now(); paintThread(); paintChats();
   S.busy = true; const col = $('#thread .col'), tp = make('div', 'msg it'), cv = make('canvas', 'av'); paintAvatar(cv, c.ctx.mood && c.ctx.mood.id, 30);
   const bd = make('div', 'body'); bd.append(make('div', 'typing', '<i></i><i></i><i></i>')); tp.append(cv, bd); tp.classList.add('anim'); col.append(tp); const mine = col.lastElementChild.previousElementSibling; if (mine) mine.classList.add('anim'); $('#thread').scrollTop = 1e9;
-  c.ctx.rng = Math.random; const r = reply(S.brain, text, c.ctx); delete c.ctx.rng;
-  await new Promise((ok) => setTimeout(ok, 380 + Math.min(700, r.text.length * 6)));
-  if (r.unknown && !API.isAdmin()) API.miss(text);
-  const m = { who: 'it', text: r.text, emo: r.emotion, src: r.source, steps: r.steps, buttons: r.buttons, q: text, lessonId: r.lessonId, how: r.how, p: r.p, conf: r.conf };
-  // la réponse s'écrit mot à mot
-  tp.remove(); const el = msgEl({ ...m, text: '', steps: [], buttons: [] }, false); el.classList.add('anim'); col.append(el); const tx = el.querySelector('.txt'), words = r.text.split(/(\s+)/);
-  let i = 0; await new Promise((done) => { const tick = () => { i += 2; tx.textContent = words.slice(0, i).join(''); tx.append(make('span', 'caret')); $('#thread').scrollTop = 1e9; if (i < words.length) setTimeout(tick, 22); else done(); }; tick(); });
-  c.msgs.push(m); saveChats(); S.busy = false; paintThread(); $('#send').disabled = !$('#input').value.trim();
+  const ctx = { ...c.ctx, rng: Math.random }, r = reply(S.brain, text, ctx); delete ctx.rng;
+  let m = null;
+  if (LLM.ready() && S.conf.ia.on !== false && !keep(r)) m = await think(c, text, hist, tp, col, r);
+  if (!m) {
+    c.ctx = ctx; await new Promise((ok) => setTimeout(ok, 380 + Math.min(700, r.text.length * 6)));
+    if (r.unknown && !API.isAdmin()) API.miss(text);
+    m = { who: 'it', text: r.text, emo: r.emotion, src: r.source, steps: r.steps, buttons: r.buttons, q: text, lessonId: r.lessonId, how: r.how, p: r.p, conf: r.conf, wiki: r.wiki };
+    // la réponse s'écrit mot à mot
+    tp.remove(); const el = msgEl({ ...m, text: '', steps: [], buttons: [] }, false); el.classList.add('anim'); col.append(el); const tx = el.querySelector('.txt'), words = r.text.split(/(\s+)/);
+    let i = 0; await new Promise((done) => { const tick = () => { i += 2; tx.textContent = words.slice(0, i).join(''); tx.append(make('span', 'caret')); $('#thread').scrollTop = 1e9; if (i < words.length) setTimeout(tick, 22); else done(); }; tick(); });
+  }
+  c.msgs.push(m); saveChats(); S.busy = false; paintThread(); sendBtn();
+}
+// Réponse du vrai modèle de langage : contexte (personnalité, humeur, leçons, Wikipédia), puis écriture en direct.
+async function think(c, text, hist, tp, col, r) {
+  const ia = S.conf.ia, know = knowledgeFor(S.brain, text); let extra = [];
+  const facts = wantsFacts(text) && !(r.source === 'base' && SMALLTALK.has(r.baseId));
+  if (ia.wiki !== false && facts && !know.some((k) => k.s >= 0.45)) { extra = await LLM.wiki(topicOf(text)); if (extra.length) API.seen(extra[0].title); }
+  if (facts && !know.length && !extra.length && !API.isAdmin()) API.miss(text);
+  const messages = [{ role: 'system', content: systemPrompt(S.brain, c.ctx, know, extra) }];
+  for (const h of hist) if (h.text) messages.push({ role: h.who === 'me' ? 'user' : 'assistant', content: h.text.slice(0, 1500) });
+  messages.push({ role: 'user', content: text });
+  let raw = '', el = null, tx = null, frame = 0;
+  const paint = () => { frame = 0; if (!el) { tp.remove(); el = msgEl({ who: 'it', text: '', emo: c.ctx.mood && c.ctx.mood.id, src: 'ia' }, false); el.classList.add('anim'); col.append(el); tx = el.querySelector('.txt'); }
+    tx.innerHTML = md(LLM.clean(raw, S.conf.perso.nom)); tx.append(make('span', 'caret')); const th = $('#thread'); if (th.scrollHeight - th.scrollTop - th.clientHeight < 160) th.scrollTop = 1e9; };
+  S.gen = true; sendBtn();
+  const out = await LLM.generate(messages, { max: +ia.longueur || 400, temperature: +ia.temperature || 0 }, (t) => { raw += t; if (!frame) frame = requestAnimationFrame(paint); });
+  S.gen = false; if (frame) cancelAnimationFrame(frame);
+  const final = LLM.clean(out.text || raw, S.conf.perso.nom);
+  if (!final) { if (el) el.remove(); else tp.remove(); col.append(tp); return null; }
+  if (el) el.remove(); else tp.remove();
+  const mo = settle(S.brain, c.ctx, text, final);
+  return { who: 'it', text: final, emo: mo.emotion, src: 'ia', q: text, wiki: extra.length ? extra[0].title : '', know: know.map((k) => k.title).slice(0, 3) };
 }
 
 /* ---------- saisie ---------- */
 function grow() { const t = $('#input'); t.style.height = 'auto'; t.style.height = Math.min(200, t.scrollHeight) + 'px'; }
-$('#input').addEventListener('input', () => { grow(); $('#send').disabled = !$('#input').value.trim() || S.busy; });
-$('#input').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send($('#input').value); } });
-$('#form').addEventListener('submit', (e) => { e.preventDefault(); send($('#input').value); });
+$('#input').addEventListener('input', () => { grow(); sendBtn(); });
+$('#input').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); if (!S.gen) send($('#input').value); } });
+$('#form').addEventListener('submit', (e) => { e.preventDefault(); if (S.gen) LLM.stop(); else send($('#input').value); });
 $('#new').addEventListener('click', newChat); $('#new-side').addEventListener('click', newChat); $('#brand').addEventListener('click', newChat);
 $('#menu').addEventListener('click', openSide); $('#scrim').addEventListener('click', closeSide);
+
+/* ---------- IA complète ---------- */
+function brainCard() {
+  if (S.conf.ia.on === false || LLM.L.state === 'ready') return null;
+  const d = make('div', 'brain-card'); d.id = 'brain-card';
+  const paint = async () => {
+    const L = LLM.L;
+    if (L.state === 'loading') { d.innerHTML = `<b>Blop télécharge son cerveau complet…</b><div class="bar"><i style="width:${L.total ? (L.loaded / L.total) * 100 : 3}%"></i></div><span>${L.total ? `${(L.loaded / 1e9).toFixed(2).replace('.', ',')} / ${(L.total / 1e9).toFixed(2).replace('.', ',')} Go` : 'Préparation…'} · une seule fois, ensuite il reste sur l'appareil</span>`; return; }
+    const m = await LLM.pick(S.conf.ia);
+    d.innerHTML = `<b>${L.state === 'error' ? 'Le cerveau complet n\'a pas pu démarrer' : 'Rends Blop beaucoup plus intelligent'}</b><span>${L.state === 'error' ? 'Cet appareil ou ce navigateur ne le permet peut-être pas. Blop répond en mode rapide.' : `Un vrai modèle de langage qui tourne sur ton appareil, en privé. Téléchargement unique : ${LLM.sizeText(m)}${m.dev === 'wasm' ? ' (plus lent sans WebGPU)' : ''}. Wi-Fi conseillé.`}</span>`;
+    const b = make('button', 'btn pri', L.state === 'error' ? 'Réessayer' : 'Activer'); b.addEventListener('click', () => { LLM.forget(); LLM.start(S.conf.ia); }); d.append(b);
+  };
+  paint(); d.paint = paint; return d;
+}
+async function brainSheet() {
+  const L = LLM.L, m = await LLM.pick(S.conf.ia), i = S.brain.info;
+  const bg = make('div', 'sheet-bg'), sh = make('div', 'sheet'); bg.append(sh); document.body.append(bg);
+  const close = () => bg.remove(); bg.addEventListener('click', (e) => { if (e.target === bg) close(); });
+  const fast = `Cerveau rapide : ${S.lessons.length} leçon${S.lessons.length > 1 ? 's' : ''}${S.brain.wiki.length ? `, ${S.brain.wiki.length} sujet${S.brain.wiki.length > 1 ? "s" : ""} étudié${S.brain.wiki.length > 1 ? "s" : ""} seul` : ''}${i.version ? `, réseau v${i.version}` : ''}. Toujours actif pour les règles, les calculs exacts et les leçons sûres.`;
+  const full = S.conf.ia.on === false ? 'L\'IA complète est désactivée par l\'administrateur.' : L.state === 'ready' ? `IA complète : ${esc(L.nom)}, sur ${L.device === 'webgpu' ? 'la carte graphique (WebGPU)' : 'le processeur'}. Elle répond à tout le reste, avec la personnalité, les émotions, les leçons et Wikipédia.` : L.state === 'loading' ? `IA complète : téléchargement ${pct()}.` : `IA complète : ${esc(m.nom)}, ${LLM.sizeText(m)} à télécharger une fois.`;
+  sh.append(make('h2', '', `Cerveau de ${esc(S.conf.perso.nom)}`), make('p', '', full), make('p', '', esc(fast)));
+  const r = make('div', 'row-btns'), no = make('button', 'btn', 'Fermer'); r.append(no); no.addEventListener('click', close);
+  if (S.conf.ia.on !== false && L.state !== 'loading') {
+    const go = make('button', 'btn' + (L.state === 'ready' ? '' : ' pri'), L.state === 'ready' ? 'Retirer de l\'appareil' : 'Activer');
+    go.addEventListener('click', async () => { close(); if (L.state === 'ready') { LLM.forget(); try { await caches.delete('transformers-cache'); } catch (e) { /* rien */ } toast('Cerveau complet retiré'); } else LLM.start(S.conf.ia); });
+    r.prepend(go);
+  }
+  sh.append(r);
+}
+LLM.onChange(() => { paintState(); const card = $('#brain-card'); if (card) { if (LLM.L.state === 'ready') { card.remove(); toast('Cerveau complet prêt !'); } else card.paint(); } });
+$('#title').addEventListener('click', brainSheet);
 
 /* ---------- connexion admin ---------- */
 async function loginSheet() {
@@ -160,7 +243,7 @@ async function openStudio() {
   closeSide();
   const mod = await import('./studio.js');
   studio = mod.open({
-    get conf() { return S.conf; }, get lessons() { return S.lessons; }, set lessons(v) { S.lessons = v; }, get model() { return S.model; }, get brain() { return S.brain; },
+    get conf() { return S.conf; }, get lessons() { return S.lessons; }, set lessons(v) { S.lessons = v; }, get model() { return S.model; }, get savoir() { return S.savoir; }, get brain() { return S.brain; },
     rebuild: () => { rebuild(); paintThread(); }, toast, setMisses: (n) => { S.misses = n; paintChats(); },
     logout: () => { API.logout(); paintChats(); paintThread(); toast('Déconnecté'); },
   });
@@ -170,10 +253,11 @@ async function openStudio() {
 async function boot() {
   try { const d = JSON.parse(localStorage.getItem('blop.data.v1')); if (d) { S.conf = fillConf(d.conf); S.lessons = d.lessons || []; } } catch (e) { /* rien en cache */ }
   S.chats = loadChats(); rebuild(); newChat();
-  const [d, m] = await Promise.all([API.loadBrainData(), API.loadModel()]);
-  if (d) { S.conf = fillConf(d.conf); S.lessons = d.lessons || []; } S.model = m; rebuild();
+  const [d, m, w] = await Promise.all([API.loadBrainData(), API.loadModel(), API.loadSavoir()]);
+  if (d) { S.conf = fillConf(d.conf); S.lessons = d.lessons || []; } S.model = m; S.savoir = w; rebuild();
+  if (S.conf.ia.on !== false && (LLM.wanted() || (S.conf.ia.auto && (await LLM.hasGpu()) && !/Mobile|Android|iPhone|iPad/i.test(navigator.userAgent)))) LLM.start(S.conf.ia);
   if (!current().msgs.length) paintThread(); refreshMisses();
   if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
 }
-window.__blop = { S, send, newChat, openStudio };
+window.__blop = { S, send, newChat, openStudio, LLM };
 boot();

@@ -115,3 +115,26 @@ revoke all on function public.blop_claim(text), public.blop_status(), public.blo
   public.blop_forget(text, bigint), public.blop_miss(text), public.blop_misses_list(text), public.blop_miss_done(text, text) from public, anon, authenticated;
 grant execute on function public.blop_claim(text), public.blop_status(), public.blop_get(), public.blop_set_conf(text, jsonb), public.blop_teach(text, bigint, text, text, text, text, text),
   public.blop_forget(text, bigint), public.blop_miss(text), public.blop_misses_list(text), public.blop_miss_done(text, text) to anon, authenticated;
+
+-- Sujets à étudier : titres d'articles Wikipédia que Blop a consultés pour répondre (aucune donnée sur la personne).
+-- Le robot GitHub (tools/learn.mjs) les lit chaque heure et les apprend dans model/savoir.json.
+create table if not exists blop_topics (t text primary key, n int not null default 1, at timestamptz not null default now());
+alter table blop_topics enable row level security;
+revoke all on blop_topics from public, anon, authenticated;
+
+create or replace function public.blop_seen(p_t text) returns void
+language plpgsql security definer set search_path = public as $$
+declare v_t text := left(btrim(regexp_replace(coalesce(p_t, ''), '[[:cntrl:]]', ' ', 'g')), 120);
+begin
+  if length(v_t) < 2 then return; end if;
+  insert into blop_topics (t) values (v_t) on conflict (t) do update set n = blop_topics.n + 1, at = now();
+  delete from blop_topics where t in (select x.t from blop_topics x order by x.at desc offset 2000);
+end $$;
+
+create or replace function public.blop_topics_list() returns json
+language sql stable security definer set search_path = public as $$
+  select coalesce(json_agg(json_build_object('t', x.t, 'n', x.n, 'at', x.at) order by x.n desc, x.at desc), '[]'::json) from (select * from blop_topics order by n desc, at desc limit 500) x;
+$$;
+
+revoke all on function public.blop_seen(text), public.blop_topics_list() from public, anon, authenticated;
+grant execute on function public.blop_seen(text), public.blop_topics_list() to anon, authenticated;

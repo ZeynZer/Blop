@@ -10,9 +10,11 @@ IA personnalisée de Zeyn (PWA, servie par GitHub Pages). JavaScript natif en mo
 
 ## Architecture
 - `js/app.js` discussion (barre latérale, fils `blop.chats.v1` en local, écriture mot à mot, connexion admin) ; `js/studio.js` Studio (importé à l'ouverture) ; `js/core.js` cerveau (Node + navigateur) ; `js/math.js` maths sans `eval` ; `js/face.js` dessin de Blop (`drawBlop`, `BlopView`) ; `js/api.js` Supabase + modèle ; `js/config.js` clé publique.
+- IA complète : `js/llm.js` (pilote, choix du modèle, Wikipédia en direct, `clean`) + `js/llm-worker.js` (transformers.js 4.3.2 depuis jsdelivr, WebGPU puis WASM). Dans `app.js`, `keep(r)` décide ce qui reste au cerveau rapide ; `think()` construit le contexte (`knowledgeFor`, `systemPrompt`, `settle` dans core.js). Réglages `conf.ia`. `sw.js` ajoute COOP/COEP aux pages (WASM multicœur) : toute ressource d'une autre origine doit passer en CORS.
+- `tools/learn.mjs` étude Wikipédia → `model/savoir.json` (avant l'entraînement dans `train.yml`) ; sujets dans `blop_topics` (`blop_seen` public, `blop_topics_list` public).
 - `tools/train.mjs` entraînement (workflow `train.yml`, chaque heure, publie `model/model.json`) ; `tools/test.mjs` tests. Les phrases d'examen ont une graine fixe (7919) : ne pas la changer sans raison (les précisions ne se compareraient plus).
 - Admin : `localStorage['blop.admin.v1']` = clé ; serveur : `blop_admin` (empreinte sha256), `blop_claim` (création la première fois seulement), fonctions admin `blop_set_conf`, `blop_teach`, `blop_forget`, `blop_misses_list`, `blop_miss_done`.
 - Hooks de test : `window.__blop` (`S`, `send`, `newChat`, `openStudio`), `window.__studio.show(section)`.
 
 ## Tests
-`node tools/test.mjs` ; SQL : voir README ; navigateur : Playwright préinstallé, mocker `**/rest/v1/rpc/*` et `**/model/model.json*`.
+`node tools/test.mjs` ; SQL : voir README ; navigateur : Playwright préinstallé, mocker `**/rest/v1/rpc/*` et `**/model/*.json*`. Pour essayer l'IA complète sans attendre : `conf.ia = { modele: 'perso', perso: 'onnx-community/SmolLM2-135M-Instruct-ONNX' }` (réponses absurdes, mais toute la chaîne tourne) ; Chromium doit passer par `HTTPS_PROXY` avec `bypass: 'localhost'`.

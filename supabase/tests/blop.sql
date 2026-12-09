@@ -26,5 +26,8 @@ begin
   r := blop_misses_list(z); assert json_array_length(r) = 1 and (r->0->>'n')::int = 2, 'questions inconnues : ' || r::text;
   perform blop_miss_done(z, r->0->>'k'); assert json_array_length(blop_misses_list(z)) = 0, 'question traitée';
   assert not has_table_privilege('anon', 'public.blop_lessons', 'insert') and not has_table_privilege('anon', 'public.blop_admin', 'select'), 'tables fermées';
+  perform blop_seen('Trou noir'); perform blop_seen('Trou noir'); perform blop_seen(' '); perform blop_seen(repeat('x', 500));
+  r := blop_topics_list(); assert json_array_length(r) = 2 and r->0->>'t' = 'Trou noir' and (r->0->>'n')::int = 2 and length(r->1->>'t') = 120, 'sujets : ' || r::text;
+  assert not has_table_privilege('anon', 'public.blop_topics', 'select'), 'sujets fermés';
   raise notice 'blop OK';
 end $$;
