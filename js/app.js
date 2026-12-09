@@ -4,6 +4,7 @@ import { createBrain, reply, welcome, fillConf, emotionOf, rngOf, knowledgeFor, 
 import * as LLM from './llm.js';
 import { drawBlop, BlopView } from './face.js';
 import * as API from './api.js';
+import { SUPABASE_URL, SUPABASE_KEY } from './config.js';
 
 const $ = (s) => document.querySelector(s);
 const make = (tag, cls, html) => { const e = document.createElement(tag); if (cls) e.className = cls; if (html !== undefined) e.innerHTML = html; return e; };
@@ -34,8 +35,9 @@ export function toast(t) { const el = $('#toast'); el.textContent = t; el.classL
 function paintAvatar(cv, emoId, px) { const d = Math.min(3, devicePixelRatio || 1); cv.width = cv.height = Math.round(px * d); const x = cv.getContext('2d'); x.setTransform(d, 0, 0, d, 0, 0); drawBlop(x, px, S.conf.look, emotionOf(S.brain, emoId), 1.2, {}); }
 function paintBrand() { paintAvatar($('#brand-av'), 'neutre', 28); $('#brand span').textContent = S.conf.perso.nom; $('#title b').textContent = S.conf.perso.nom; $('#input').placeholder = `Message à ${S.conf.perso.nom}`; document.title = S.conf.perso.nom; }
 function paintState() {
-  const el = $('#state'), L = LLM.L, on = S.conf.ia.on !== false;
-  el.className = ''; el.textContent = !on ? '' : L.state === 'ready' ? 'IA complète' : L.state === 'loading' ? `Chargement ${pct()}` : L.state === 'error' ? 'Mode rapide' : '';
+  const el = $('#state'), L = LLM.L, on = S.conf.ia.on !== false, web = S.conf.ia.serveur !== false && LLM.C.state === 'ok';
+  el.className = ''; el.textContent = web ? 'IA en ligne' : !on ? '' : L.state === 'ready' ? 'IA complète' : L.state === 'loading' ? `Chargement ${pct()}` : L.state === 'error' ? 'Mode rapide' : '';
+  if (web) el.className = 'ok';
   if (on && L.state === 'loading') el.className = 'busy'; if (on && L.state === 'ready') el.className = 'ok';
 }
 const pct = () => (LLM.L.total ? Math.min(99, Math.floor((LLM.L.loaded / LLM.L.total) * 100)) + ' %' : '…');
@@ -107,7 +109,7 @@ function msgEl(m, last) {
   if (last && m.buttons && m.buttons.length) { const q = make('div', 'qr'); for (const b of m.buttons) { const x = make('button', '', esc(b)); x.addEventListener('click', () => send(b)); q.append(x); } body.append(q); }
   body.append(acts(m, body)); d.append(cv, body); return d;
 }
-const SRC = { ia: 'IA complète', leçon: 'leçon', savoir: 'savoir', base: 'bavardage', maths: 'maths', automatisation: 'automatisation', mémoire: 'mémoire', rêverie: 'rêverie', inconnu: 'ne sait pas', accueil: 'accueil' };
+const SRC = { ia: 'IA', leçon: 'leçon', savoir: 'savoir', base: 'bavardage', maths: 'maths', automatisation: 'automatisation', mémoire: 'mémoire', rêverie: 'rêverie', inconnu: 'ne sait pas', accueil: 'accueil' };
 function acts(m, body) {
   const a = make('div', 'acts'), cp = make('button', '', ICON.copy); cp.title = 'Copier';
   cp.addEventListener('click', async () => { try { await navigator.clipboard.writeText(m.text); cp.innerHTML = ICON.ok; setTimeout(() => (cp.innerHTML = ICON.copy), 1500); } catch (e) { toast('Copie impossible'); } });
@@ -116,7 +118,7 @@ function acts(m, body) {
   if (API.isAdmin() && m.q) {
     const fx = make('button', '', `${ICON.fix}<span>${m.src === 'inconnu' ? 'Lui apprendre' : 'Corriger'}</span>`); fx.style.display = 'flex';
     fx.addEventListener('click', () => teachInline(body, m)); a.append(fx);
-    a.append(make('span', 'meta', esc(`${SRC[m.src] || m.src}${m.lessonId ? ' #' + m.lessonId : ''}${m.how === 'réseau' ? ` · réseau ${Math.round((m.p || 0) * 100)} %` : m.how === 'recherche' ? ` · ${Math.round((m.conf || 0) * 100)} %` : ''}`)));
+    a.append(make('span', 'meta', esc(`${SRC[m.src] || m.src}${m.where ? ' ' + m.where : ''}${m.lessonId ? ' #' + m.lessonId : ''}${m.how === 'réseau' ? ` · réseau ${Math.round((m.p || 0) * 100)} %` : m.how === 'recherche' ? ` · ${Math.round((m.conf || 0) * 100)} %` : ''}`)));
   }
   return a;
 }
@@ -148,7 +150,7 @@ async function send(text) {
   const bd = make('div', 'body'); bd.append(make('div', 'typing', '<i></i><i></i><i></i>')); tp.append(cv, bd); tp.classList.add('anim'); col.append(tp); const mine = col.lastElementChild.previousElementSibling; if (mine) mine.classList.add('anim'); $('#thread').scrollTop = 1e9;
   const ctx = { ...c.ctx, rng: Math.random }, r = reply(S.brain, text, ctx); delete ctx.rng;
   let m = null;
-  if (LLM.ready() && S.conf.ia.on !== false && !keep(r)) m = await think(c, text, hist, tp, col, r);
+  if (!keep(r) && (LLM.cloudUsable(S.conf.ia) || (S.conf.ia.on !== false && LLM.ready()))) m = await think(c, text, hist, tp, col, r);
   if (!m) {
     c.ctx = ctx; await new Promise((ok) => setTimeout(ok, 380 + Math.min(700, r.text.length * 6)));
     if (r.unknown && !API.isAdmin()) API.miss(text);
@@ -172,26 +174,31 @@ async function think(c, text, hist, tp, col, r) {
   const paint = () => { frame = 0; if (!el) { tp.remove(); el = msgEl({ who: 'it', text: '', emo: c.ctx.mood && c.ctx.mood.id, src: 'ia' }, false); el.classList.add('anim'); col.append(el); tx = el.querySelector('.txt'); }
     tx.innerHTML = md(LLM.clean(raw, S.conf.perso.nom)); tx.append(make('span', 'caret')); const th = $('#thread'); if (th.scrollHeight - th.scrollTop - th.clientHeight < 160) th.scrollTop = 1e9; };
   S.gen = true; sendBtn();
-  const out = await LLM.generate(messages, { max: +ia.longueur || 400, temperature: +ia.temperature || 0 }, (t) => { raw += t; if (!frame) frame = requestAnimationFrame(paint); });
+  const opts = { max: +ia.longueur || 400, temperature: +ia.temperature || 0 }, onTok = (t) => { raw += t; if (!frame) frame = requestAnimationFrame(paint); };
+  let out = { error: 'aucun' }, where = '';
+  // 1. en ligne (gros modèle, gratuit dans la limite du quota) ; 2. sinon le modèle de l'appareil ; 3. sinon le cerveau rapide
+  if (LLM.cloudUsable(ia)) { out = await LLM.cloud(`${SUPABASE_URL}/functions/v1/blop-chat`, SUPABASE_KEY, messages, { ...opts, key: API.adminKey() }, onTok); where = 'en ligne'; if (out.limit && !S.limitSaid) { S.limitSaid = true; toast('Limite de messages en ligne atteinte pour cette heure'); } }
+  if (out.error && !raw && ia.on !== false && LLM.ready()) { out = await LLM.generate(messages, opts, onTok); where = 'appareil'; }
   S.gen = false; if (frame) cancelAnimationFrame(frame);
+  if (out.error && !raw) { if (el) el.remove(); else tp.remove(); col.append(tp); return null; }
   const final = LLM.clean(out.text || raw, S.conf.perso.nom);
   if (!final) { if (el) el.remove(); else tp.remove(); col.append(tp); return null; }
   if (el) el.remove(); else tp.remove();
   const mo = settle(S.brain, c.ctx, text, final);
-  return { who: 'it', text: final, emo: mo.emotion, src: 'ia', q: text, wiki: extra.length ? extra[0].title : '', know: know.map((k) => k.title).slice(0, 3) };
+  return { who: 'it', text: final, emo: mo.emotion, src: 'ia', where, q: text, wiki: extra.length ? extra[0].title : '', know: know.map((k) => k.title).slice(0, 3) };
 }
 
 /* ---------- saisie ---------- */
 function grow() { const t = $('#input'); t.style.height = 'auto'; t.style.height = Math.min(200, t.scrollHeight) + 'px'; }
 $('#input').addEventListener('input', () => { grow(); sendBtn(); });
 $('#input').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); if (!S.gen) send($('#input').value); } });
-$('#form').addEventListener('submit', (e) => { e.preventDefault(); if (S.gen) LLM.stop(); else send($('#input').value); });
+$('#form').addEventListener('submit', (e) => { e.preventDefault(); if (S.gen) { LLM.stop(); LLM.stopCloud(); } else send($('#input').value); });
 $('#new').addEventListener('click', newChat); $('#new-side').addEventListener('click', newChat); $('#brand').addEventListener('click', newChat);
 $('#menu').addEventListener('click', openSide); $('#scrim').addEventListener('click', closeSide);
 
 /* ---------- IA complète ---------- */
 function brainCard() {
-  if (S.conf.ia.on === false || LLM.L.state === 'ready') return null;
+  if (S.conf.ia.on === false || LLM.L.state === 'ready' || (LLM.cloudUsable(S.conf.ia) && LLM.L.state !== 'loading' && !LLM.L.crash)) return null;
   const d = make('div', 'brain-card'); d.id = 'brain-card';
   const paint = async () => {
     const L = LLM.L;
@@ -212,8 +219,9 @@ async function brainSheet() {
   const bg = make('div', 'sheet-bg'), sh = make('div', 'sheet'); bg.append(sh); document.body.append(bg);
   const close = () => bg.remove(); bg.addEventListener('click', (e) => { if (e.target === bg) close(); });
   const fast = `Cerveau rapide : ${S.lessons.length} leçon${S.lessons.length > 1 ? 's' : ''}${S.brain.wiki.length ? `, ${S.brain.wiki.length} sujet${S.brain.wiki.length > 1 ? "s" : ""} étudié${S.brain.wiki.length > 1 ? "s" : ""} seul` : ''}${i.version ? `, réseau v${i.version}` : ''}. Toujours actif pour les règles, les calculs exacts et les leçons sûres.`;
-  const full = S.conf.ia.on === false ? 'L\'IA complète est désactivée par l\'administrateur.' : L.state === 'ready' ? `IA complète : ${esc(L.nom)}, sur ${L.device === 'webgpu' ? 'la carte graphique (WebGPU)' : 'le processeur'}. Elle répond à tout le reste, avec la personnalité, les émotions, les leçons et Wikipédia.` : L.state === 'loading' ? `IA complète : téléchargement ${pct()}.` : m.nom === 'aucun' ? 'IA complète : indisponible sur cet appareil (WebGPU absent ou mémoire trop juste).' : `IA complète : ${esc(m.nom)}, ${LLM.sizeText(m)} à télécharger une fois.`;
-  sh.append(make('h2', '', `Cerveau de ${esc(S.conf.perso.nom)}`), make('p', '', full), make('p', '', esc(fast)));
+  const full = S.conf.ia.on === false ? 'Modèle sur l\'appareil : désactivé par l\'administrateur.' : L.state === 'ready' ? `IA complète : ${esc(L.nom)}, sur ${L.device === 'webgpu' ? 'la carte graphique (WebGPU)' : 'le processeur'}. Elle répond à tout le reste, avec la personnalité, les émotions, les leçons et Wikipédia.` : L.state === 'loading' ? `IA complète : téléchargement ${pct()}.` : m.nom === 'aucun' ? 'IA complète : indisponible sur cet appareil (WebGPU absent ou mémoire trop juste).' : `IA complète : ${esc(m.nom)}, ${LLM.sizeText(m)} à télécharger une fois.`;
+  const web = S.conf.ia.serveur === false ? '' : LLM.C.state === 'ok' ? `IA en ligne : ${esc(LLM.C.model.split('/').pop() || 'grand modèle')} (Groq, gratuit). Elle répond en premier ; les messages passent par ce service.` : LLM.C.state === 'hs' ? 'IA en ligne : indisponible pour le moment (quota du jour épuisé ou pas configurée), Blop utilise le modèle de l\'appareil ou son cerveau rapide.' : 'IA en ligne : grand modèle gratuit (Groq), utilisé en premier.';
+  sh.append(make('h2', '', `Cerveau de ${esc(S.conf.perso.nom)}`), ...(web ? [make('p', '', web)] : []), make('p', '', full), make('p', '', esc(fast)));
   const r = make('div', 'row-btns'), no = make('button', 'btn', 'Fermer'); r.append(no); no.addEventListener('click', close);
   if (S.conf.ia.on !== false && L.state !== 'loading') {
     const go = make('button', 'btn' + (L.state === 'ready' ? '' : ' pri'), L.state === 'ready' ? 'Retirer de l\'appareil' : 'Activer');

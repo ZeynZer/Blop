@@ -138,3 +138,32 @@ $$;
 
 revoke all on function public.blop_seen(text), public.blop_topics_list() from public, anon, authenticated;
 grant execute on function public.blop_seen(text), public.blop_topics_list() to anon, authenticated;
+
+-- IA en ligne (fonction Edge blop-chat → Groq) : limite de messages par visiteur et par heure.
+-- Le visiteur n'est connu que par une empreinte de son adresse IP (jamais l'adresse elle-même), effacée après 2 h.
+create table if not exists blop_rate (k text not null, h timestamptz not null, n int not null default 0, primary key (k, h));
+alter table blop_rate enable row level security;
+revoke all on blop_rate from public, anon, authenticated;
+
+-- Appelée uniquement par la fonction Edge (rôle service) : l'admin passe toujours, les autres ont « limite » messages par heure.
+create or replace function public.blop_chat_allow(p_ip text, p_key text default null) returns json
+language plpgsql security definer set search_path = public as $$
+declare v_lim int; v_k text := blop_hash('ip:' || coalesce(p_ip, '?')); v_h timestamptz := date_trunc('hour', now()); v_n int;
+begin
+  if p_key is not null and exists (select 1 from blop_admin a where a.hash = blop_hash(p_key)) then return json_build_object('ok', true, 'admin', true); end if;
+  select coalesce((c.conf->'ia'->>'limite')::int, 30) into v_lim from blop_conf c where c.id = 1; v_lim := coalesce(v_lim, 30);
+  if coalesce((select (c.conf->'ia'->>'serveur')::boolean from blop_conf c where c.id = 1), true) = false then return json_build_object('ok', false, 'why', 'off'); end if;
+  delete from blop_rate where h < now() - interval '2 hours';
+  insert into blop_rate (k, h, n) values (v_k, v_h, 1) on conflict (k, h) do update set n = blop_rate.n + 1 returning n into v_n;
+  return json_build_object('ok', v_n <= v_lim, 'left', greatest(0, v_lim - v_n), 'why', case when v_n > v_lim then 'limite' end);
+end $$;
+revoke all on function public.blop_chat_allow(text, text) from public, anon, authenticated;
+
+-- Secrets lus seulement par les fonctions Edge (rôle service). La valeur n'est JAMAIS écrite ici (dépôt public) :
+-- insert into blop_secret (k, v) values ('GROQ_API_KEY', '…') on conflict (k) do update set v = excluded.v;
+create table if not exists blop_secret (k text primary key, v text not null);
+alter table blop_secret enable row level security;
+revoke all on blop_secret from public, anon, authenticated;
+create or replace function public.blop_secret_get(p_k text) returns text
+language sql stable security definer set search_path = public as $$ select v from blop_secret where k = p_k $$;
+revoke all on function public.blop_secret_get(text) from public, anon, authenticated;

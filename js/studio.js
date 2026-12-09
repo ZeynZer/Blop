@@ -213,7 +213,9 @@ export function open(B) {
     const A = conf.ia, u = (k, f) => (x) => { A[k] = f ? f(x) : x; save(); };
     const W = (B.savoir && B.savoir.pages) || [], ev = B.savoir && B.savoir.eval;
     el.append(foot('Un vrai modèle de langage ouvert, téléchargé une fois sur l\'appareil de chaque visiteur qui l\'active, et qui tourne chez lui en privé (gratuit, sans clé). Il garde la personnalité, l\'humeur et les émotions de Blop, s\'appuie sur tes leçons et cherche sur Wikipédia. Les règles, les calculs exacts et les leçons sûres restent prioritaires.'),
-      group(sw('IA complète', () => A.on !== false, u('on')),
+      cap('En ligne'), group(sw('IA en ligne (Groq, gratuit)', () => A.serveur !== false, u('serveur')), sel('Messages par visiteur et par heure', [[10, '10'], [20, '20'], [30, '30'], [60, '60'], [120, '120']], () => A.limite || 30, u('limite', Number))),
+      foot('Un grand modèle (gpt-oss 120 milliards) sur les serveurs de Groq, via ta fonction Supabase « blop-chat » qui garde la clé secrète. Il répond en premier ; si le quota gratuit du jour est épuisé, Blop passe au modèle de l\'appareil puis au cerveau rapide. Toi (admin) tu n\'as pas de limite. Les messages passent par Groq : rien de privé.'),
+      cap('Sur l\'appareil'), group(sw('Modèle sur l\'appareil', () => A.on !== false, u('on')),
         sel('Modèle', [['auto', 'Automatique'], ['standard', 'Standard · LFM3 1,7 md (1,1 Go)'], ['leger', 'Léger · LFM2 700 M (0,5 Go)'], ['mini', 'Mini · LFM2 350 M (0,26 Go)'], ['perso', 'Autre (Hugging Face)']], () => A.modele || 'auto', (x) => { A.modele = x; save(); show('ia'); }),
         A.modele === 'perso' ? txt('Identifiant', () => A.perso, u('perso'), 'onnx-community/…', 120) : null,
         sw('Chercher sur Wikipédia', () => A.wiki !== false, u('wiki')),

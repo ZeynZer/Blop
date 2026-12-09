@@ -22,7 +22,7 @@ export const PERSO = {
   expressivite: 0.35, emojis: 1, creativite: 0.2, base: true, etapesMaths: true, precision: 0.5,
 };
 // IA complète : vrai modèle de langage ouvert qui tourne dans le navigateur (js/llm.js).
-export const IA = { on: true, modele: 'auto', perso: '', temperature: 0.4, longueur: 400, consignes: '', wiki: true, auto: false };
+export const IA = { on: true, serveur: true, limite: 30, modele: 'auto', perso: '', temperature: 0.4, longueur: 400, consignes: '', wiki: true, auto: false };
 export const DEFAULT_CONF = () => ({ v: 1, ia: { ...IA }, perso: { ...PERSO }, look: { ...LOOK }, emotions: EMOTIONS.map((e) => ({ ...e, mots: [...e.mots], phrases: [...e.phrases] })), autos: [], maths: { ...MATH_DEFAULT }, synonymes: [['salut', 'bonjour', 'coucou', 'hello', 'yo', 'hey', 'bonsoir'], ['voiture', 'auto', 'bagnole'], ['jeu', 'partie'], ['astre', 'planete', 'etoile']] });
 export function fillConf(c) {
   const d = DEFAULT_CONF(); c = c && typeof c === 'object' ? c : {};

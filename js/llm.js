@@ -74,6 +74,28 @@ export function clean(t, nom) {
   return s.trim();
 }
 
+/* ---------- IA en ligne (relais Supabase → Groq, offre gratuite) ---------- */
+// C.state : 'inconnu' | 'ok' | 'hs' (quota épuisé, pas de clé, coupé) ; on réessaie 10 min après un « hs ».
+export const C = { state: 'inconnu', until: 0, model: '', why: '' };
+export const cloudUsable = (ia) => ia.serveur !== false && (C.state !== 'hs' || Date.now() > C.until);
+let ctl = null;
+export async function cloud(url, apikey, messages, { max, temperature, key }, onTok) {
+  ctl = new AbortController(); let text = '';
+  try {
+    const r = await fetch(url, { method: 'POST', signal: ctl.signal, headers: { apikey, Authorization: 'Bearer ' + apikey, 'Content-Type': 'application/json' }, body: JSON.stringify({ messages, max, temperature, key: key || undefined }) });
+    if (!r.ok || !r.body) {
+      const j = await r.json().catch(() => ({})), why = j.error || 'http ' + r.status;
+      if (r.status !== 429) { C.state = 'hs'; C.until = Date.now() + 10 * 60e3; } C.why = why; emit(); return { error: why, limit: r.status === 429 };
+    }
+    C.state = 'ok'; C.model = r.headers.get('X-Blop-Model') || ''; emit();
+    const rd = r.body.getReader(), dec = new TextDecoder();
+    for (;;) { const { done, value } = await rd.read(); if (done) break; const t = dec.decode(value, { stream: true }); if (t) { text += t; onTok(t); } }
+    return { text };
+  } catch (e) { if (e && e.name === 'AbortError') return { text, stopped: true }; if (!text) { C.state = 'hs'; C.until = Date.now() + 2 * 60e3; emit(); } return text ? { text } : { error: 'réseau' }; }
+  finally { ctl = null; }
+}
+export const stopCloud = () => { if (ctl) ctl.abort(); };
+
 /* ---------- Wikipédia en direct (lecture publique, CORS ouvert) ---------- */
 export async function wiki(q, ms = 3500) {
   const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), ms);

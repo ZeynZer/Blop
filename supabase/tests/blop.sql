@@ -29,5 +29,12 @@ begin
   perform blop_seen('Trou noir'); perform blop_seen('Trou noir'); perform blop_seen(' '); perform blop_seen(repeat('x', 500));
   r := blop_topics_list(); assert json_array_length(r) = 2 and r->0->>'t' = 'Trou noir' and (r->0->>'n')::int = 2 and length(r->1->>'t') = 120, 'sujets : ' || r::text;
   assert not has_table_privilege('anon', 'public.blop_topics', 'select'), 'sujets fermés';
+  perform blop_set_conf(z, '{"ia":{"limite":2}}');
+  assert (blop_chat_allow('1.2.3.4')->>'ok')::boolean and (blop_chat_allow('1.2.3.4')->>'ok')::boolean and not (blop_chat_allow('1.2.3.4')->>'ok')::boolean, 'limite par heure';
+  assert (blop_chat_allow('5.6.7.8')->>'ok')::boolean, 'autre visiteur';
+  assert (blop_chat_allow('1.2.3.4', z)->>'admin')::boolean, 'admin sans limite';
+  assert not exists (select 1 from blop_rate where k like '%1.2.3.4%'), 'adresse jamais stockée';
+  assert not has_function_privilege('anon', 'public.blop_chat_allow(text, text)', 'execute'), 'réservée au serveur';
+  assert not has_table_privilege('anon', 'public.blop_secret', 'select') and not has_function_privilege('anon', 'public.blop_secret_get(text)', 'execute'), 'secrets fermés';
   raise notice 'blop OK';
 end $$;
